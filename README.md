@@ -140,3 +140,7 @@ Use an **OpenSSH** private key (not PuTTY `.ppk`). Convert with MobaKeyGen if ne
 ## Agent contract
 
 See **AGENTS.md**: with `deploy.env` present, agents run `.\agent-cycle.ps1` for live iteration (check / deploy / smoke / restore) without asking you to re-run shell QA each cycle.
+
+## License
+
+Free to use for anyone, personal or business: see LICENSE-BINARIES.md. The source code is licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE): you may not use or incorporate it in a commercial product or project. For other licensing, contact kilrkrow on GitHub (https://github.com/kilrkrow).
