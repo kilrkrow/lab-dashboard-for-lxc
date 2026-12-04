@@ -1,0 +1,180 @@
+# Homophone and near-homophone lint table (one group per line).
+# No macro or micro word may appear in any group below.
+air heir ere
+ant aunt
+arc ark
+bail bale
+ball bawl
+band banned
+bare bear
+bark barque
+base bass
+be bee
+beach beech
+bean been
+beat beet
+bell belle
+berry bury
+billed build
+blew blue
+board bored
+bold bowled
+bolder boulder
+bough bow
+brake break
+bread bred
+bridal bridle
+buy by bye
+cache cash
+canon cannon
+cell sell
+cent scent sent
+cereal serial
+chili chilly
+choral coral
+chord cord
+cite sight site
+clause claws
+coarse course
+colonel kernel
+core corps
+creak creek
+crews cruise
+cue queue
+cymbal symbol
+dear deer
+dew due
+die dye
+doe dough
+dual duel
+earn urn
+ewe yew you
+eye aye
+faint feint
+fair fare
+fir fur
+flea flee
+flew flu flue
+flour flower
+for fore four
+forth fourth
+foul fowl
+gait gate
+genes jeans
+gnu knew new
+grate great
+groan grown
+guessed guest
+hair hare
+hall haul
+hay hey
+heal heel
+heard herd
+hi high
+higher hire
+hoarse horse
+hole whole
+hour our
+idle idol
+in inn
+key quay
+knead need
+knight night
+knot not
+knows nose
+lain lane
+lead led
+leak leek
+lie lye
+links lynx
+load lode
+loan lone
+made maid
+mail male
+main mane
+manner manor
+marshal martial
+meat meet
+medal meddle
+metal mettle
+mince mints
+miner minor
+missed mist
+moose mousse
+morning mourning
+muscle mussel
+naval navel
+none nun
+oar ore
+one won
+paced paste
+pail pale
+pain pane
+pair pare pear
+passed past
+pause paws
+pea pee
+peace piece
+peak peek pique
+peal peel
+pearl purl
+pedal peddle
+peer pier
+plain plane
+plum plumb
+pole poll
+pray prey
+principal principle
+profit prophet
+rain reign rein
+raise rays
+rap wrap
+read reed
+real reel
+ring wring
+road rode rowed
+roll role
+root route
+rose rows
+rough ruff
+rung wrung
+sail sale
+scene seen
+sea see
+seam seem
+sew so sow
+shoe shoo
+sole soul
+some sum
+son sun
+stair stare
+stake steak
+stationary stationery
+steal steel
+storey story
+sweet suite
+tail tale
+taught taut
+tea tee
+tern turn
+their there
+threw through
+throne thrown
+thyme time
+tide tied
+toad towed
+toe tow
+troop troupe
+vain vane vein
+vary very
+wade weighed
+waist waste
+wait weight
+ware wear where
+way weigh
+weak week
+weather whether
+which witch
+whine wine
+wood would
+yoke yolk
