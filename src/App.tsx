@@ -3,7 +3,13 @@ import { Search, Hexagon, Pencil, Zap, ArrowDownAZ, Lock, RefreshCw, Plus, Trash
 import { getEnvelope } from './api';
 import type { Repo, GhIssue, Dr7, Adguard, Envelope, StatusMap, TileStatus, LabHealth } from './api';
 import { LabHealthCard, LabPanel } from './LabHealth';
+import { csrfHeader, refreshAuth, useAuth } from './inbox/api';
+import { useBadge, useInboxRoute, useMedia } from './inbox/hooks';
+import { InboxButton } from './inbox/InboxButton';
+import { InboxPanel } from './inbox/InboxPanel';
+import { LoginFlow } from './inbox/Login';
 import './App.css';
+import './inbox/inbox.css';
 
 /* ---------- config.json (apps/sections), served locally by the broker ---------- */
 interface AppItem { name: string; url: string; description?: string; icon?: string | null; grafana?: boolean; wan?: boolean; }
@@ -827,6 +833,7 @@ function CategoryEditor({ cat, onChange, onDelete, onMoveUp, onMoveDown, isFirst
 type SyncState = 'idle' | 'pushing' | 'ok' | 'err';
 
 function ConfigEditor({ cfg, onSave, onClose }: { cfg: DashConfig; onSave: (c: DashConfig) => void; onClose: () => void }) {
+  const [needLogin, setNeedLogin] = useState(false);
   const [draft, setDraft] = useState<DashConfig>(() => JSON.parse(JSON.stringify(cfg)));
   const [saved, setSaved] = useState(false);
   const [jsonView, setJsonView] = useState(false);
@@ -856,11 +863,22 @@ function ConfigEditor({ cfg, onSave, onClose }: { cfg: DashConfig; onSave: (c: D
     setSyncState('pushing');
     setSyncMsg(null);
     try {
+      // Saving needs an owner session (cookie) plus the CSRF header.
       const res = await fetch('/api/config', {
         method: 'PUT',
-        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', ...csrfHeader() },
         body: JSON.stringify(draft, null, 2),
       });
+      if (res.status === 401 || res.status === 403) {
+        const e = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
+        setSyncState('err');
+        setSyncMsg(res.status === 401 ? 'Log in to save. Your edits stay here.' : e?.error?.message ?? 'Save refused.');
+        void refreshAuth();
+        if (res.status === 401 || e?.error?.code === 'reenrol_required') setNeedLogin(true);
+        setTimeout(() => setSyncState('idle'), 6000);
+        return;
+      }
       const j: { ok: boolean; message: string } = await res.json();
       if (j.ok) {
         setSyncState('ok');
@@ -897,6 +915,11 @@ function ConfigEditor({ cfg, onSave, onClose }: { cfg: DashConfig; onSave: (c: D
           </div>
         </div>
 
+        {needLogin && (
+          <div className="ib-panel ib-inline-login">
+            <LoginFlow onDone={() => { setNeedLogin(false); setSyncState('idle'); setSyncMsg('Logged in. Save to GitHub again.'); }} />
+          </div>
+        )}
         {jsonView ? (
           <div className="cfg-json-wrap">
             <textarea
@@ -1000,6 +1023,18 @@ export default function App() {
   const [issues, setIssues] = useState<Envelope<GhIssue[]> | null>(null);
 
   const dr7 = usePoll<Dr7>('/api/dr7', 3000);
+  // Owner login + inbox (feature-flagged on the server; the button only shows when it is on)
+  const { state: auth } = useAuth();
+  useEffect(() => { void refreshAuth(); }, []);
+  const inboxRoute = useInboxRoute();
+  const docked = useMedia('(min-width:1100px)');
+  const inboxBtn = useRef<HTMLButtonElement>(null);
+  const ownerReady = !!auth.authenticated && !auth.reenrol && auth.inbox;
+  const badgePoll = useBadge(ownerReady);
+  const [panelBadge, setPanelBadge] = useState<number | null>(null);
+  const badgeCount = ownerReady ? (panelBadge ?? badgePoll.data?.count ?? null) : null;
+  const onPanelBadge = useCallback((n: number) => setPanelBadge(n), []);
+  const closeInbox = useCallback(() => { inboxRoute.go(false); setPanelBadge(null); badgePoll.reload(); setTimeout(() => inboxBtn.current?.focus(), 0); }, [inboxRoute, badgePoll]);
   const lab = usePoll<LabHealth>('/api/lab', 30000);
   // Slide-over host panel; #health opens it so it can be bookmarked
   const [labOpen, setLabOpen] = useState(() => window.location.hash === '#health');
@@ -1090,17 +1125,28 @@ export default function App() {
           <Clock />
         </div>
         <div className="hdr-right">
-          {wanDown && <span className="badge-off" style={{ display: 'inline-flex' }}><Zap size={13} /> WAN offline</span>}
+          {wanDown && <span className="badge-off" style={{ display: 'inline-flex' }} title="WAN offline"><Zap size={13} /><span className="wan-text"> WAN offline</span></span>}
           {/* Config editor button — replaces raw GitHub edit link */}
-          <button className="pill-btn" onClick={() => setCfgEditorOpen(true)} title="Edit dashboard config">
+          <button className="pill-btn" onClick={() => setCfgEditorOpen(true)} title="Edit dashboard config" aria-label="Edit dashboard config">
             <Pencil size={15} />
           </button>
-          <button className="pill-btn search-trigger" onClick={() => (window as unknown as { openCmdK?: () => void }).openCmdK?.()}>
+          <button className="pill-btn search-trigger" aria-label="Search apps and repos" onClick={() => (window as unknown as { openCmdK?: () => void }).openCmdK?.()}>
             <Search size={15} /><span className="ph">Search apps & repos…</span><kbd>⌘K</kbd>
           </button>
+          <button type="button" className="ib-pill ib-lab-pill" onClick={openLab}>Lab health</button>
+          {auth.inbox && (
+            <InboxButton buttonRef={inboxBtn} count={badgeCount} open={inboxRoute.open}
+              onClick={() => (inboxRoute.open ? closeInbox() : inboxRoute.go(true))} />
+          )}
         </div>
       </header>
 
+      <div className={`ib-layout${inboxRoute.open && docked ? ' ib-docked' : ''}`}>
+      {inboxRoute.open && (
+        <InboxPanel itemId={inboxRoute.id} docked={docked} onBadge={onPanelBadge}
+          onOpenItem={(id) => inboxRoute.go(true, id)} onClose={closeInbox} />
+      )}
+      <div className="ib-main">
       <div className="vitals">
         <WeatherCard />
         <div className="vcard glass">
@@ -1135,6 +1181,8 @@ export default function App() {
         <GithubReposSection env={repos} onRefresh={triggerRepoRefresh} />
         <GithubIssuesSection env={issues} onRefresh={triggerIssueRefresh} />
       </main>
+      </div>
+      </div>
 
       <CommandPalette index={cmdIndex} onOpenApp={markAppUsed} />
 

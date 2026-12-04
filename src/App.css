@@ -53,11 +53,12 @@
     70%{box-shadow:0 0 0 8px rgba(255,93,108,0)}
     100%{box-shadow:0 0 0 0 rgba(255,93,108,0)}
   }
+  /* Version chip (mockups 01-05): bottom right, above the inbox panel, hit-testable. */
   .app-version{
-    position:fixed;right:1rem;bottom:.75rem;z-index:40;
-    font-family:'JetBrains Mono',ui-monospace,monospace;font-size:.68rem;
-    color:var(--t3);letter-spacing:.04em;user-select:none;pointer-events:none;
-    opacity:.75;
+    position:fixed;right:10px;bottom:8px;z-index:40;
+    font-family:'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace;font-size:13px;line-height:1.3;
+    color:rgba(255,255,255,.80);background:rgba(10,12,18,.85);padding:3px 8px;border-radius:6px;
+    border:1px solid rgba(255,255,255,.14);user-select:none;
   }
   .vbig{font-size:1.65rem;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
   .vsub{font-size:.78rem;color:var(--t2);margin-top:.3rem;line-height:1.35}

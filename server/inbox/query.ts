@@ -86,3 +86,37 @@ export function search(db: Db, q: string, view: View = 'all'): SearchResult {
   const all = (db.prepare('SELECT id FROM items').all() as Array<{ id: string }>).map((r) => r.id);
   return { ids: out.sort(), suggestions: suggest(q, all) };
 }
+
+// ─── badge (R3) ───────────────────────────────────────────────────────────────
+
+export type BadgeReason = 'ready' | 'needs_planning';
+export interface BadgeEntry { id: string; reason: BadgeReason; by: string | null; at: number | null }
+
+/**
+ * Items that need the owner: (a) a wip item flagged ready for review, or (b) an unassigned
+ * wip macro with zero micros. Counted only if its attention event is newer than seen_at, or
+ * a snooze has expired. Overdue is never a reason. Opening the panel changes nothing here.
+ */
+export function computeBadge(db: Db, now: number): { count: number; items: BadgeEntry[] } {
+  const rows = db.prepare(`SELECT i.id, i.kind, i.ready, i.ready_by, i.ready_at, i.assignee, i.created_by, i.attention_at,
+      i.seen_at, i.snooze_until, (SELECT count(*) FROM items c WHERE c.parent_id = i.id) AS micro_count
+    FROM items i WHERE i.state = 'wip' AND (i.ready = 1 OR (i.kind = 'macro' AND i.assignee IS NULL))`).all() as Array<{
+      id: string; kind: string; ready: number; ready_by: string | null; ready_at: number | null; assignee: string | null;
+      created_by: string; attention_at: number | null; seen_at: number | null; snooze_until: number | null; micro_count: number }>;
+  const items: BadgeEntry[] = [];
+  for (const r of rows) {
+    const planning = r.kind === 'macro' && r.assignee === null && r.micro_count === 0;
+    if (!r.ready && !planning) continue;
+    const attention = r.attention_at ?? 0;
+    const seenOk = r.seen_at !== null && attention <= r.seen_at;
+    const snoozeExpired = r.snooze_until !== null && now >= r.snooze_until;
+    if (seenOk && !snoozeExpired) continue;
+    items.push(r.ready
+      ? { id: r.id, reason: 'ready', by: r.ready_by, at: r.ready_at }
+      : { id: r.id, reason: 'needs_planning', by: r.created_by, at: r.attention_at });
+  }
+  items.sort((a, b) => a.id.localeCompare(b.id));
+  return { count: items.length, items };
+}
+
+export const badgeLabel = (n: number) => (n > 99 ? '99+' : String(n));

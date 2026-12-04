@@ -45,6 +45,15 @@ if [ -z "${PORT:-}" ] && [ -f "$APP_DIR/.env" ]; then
 fi
 HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:${PORT:-8787}/api/health}
 
+# From v0.2.0 the broker refuses to start without an explicit loopback bind.
+if [ -z "${BROKER_BIND:-}" ] && [ -f "$APP_DIR/.env" ]; then
+  BROKER_BIND=$(sed -n 's/^BROKER_BIND=//p' "$APP_DIR/.env" | tail -n 1 | tr -d '"'"'"'')
+fi
+case "${BROKER_BIND:-}" in
+  '') die "BROKER_BIND is not set in $APP_DIR/.env (add BROKER_BIND=127.0.0.1); nothing changed" ;;
+  0.0.0.0|::|'[::]'|'*') die "BROKER_BIND=$BROKER_BIND binds all interfaces; refusing; nothing changed" ;;
+esac
+
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 REL="$APP_DIR/releases/$STAMP"
 [ -e "$REL" ] && die "release exists: $REL"

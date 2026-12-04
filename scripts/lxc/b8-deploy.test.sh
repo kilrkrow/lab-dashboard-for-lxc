@@ -9,7 +9,7 @@ fail() { printf 'B8 FAIL: %s\n' "$*" >&2; exit 1; }
 [ -f "$ROOT/dist-server/server.mjs" ] || (cd "$ROOT" && node scripts/bundle-server.mjs >/dev/null)
 PORT=$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
 APP="$T/app"; DATA="$T/data"; mkdir -p "$APP" "$DATA"
-printf 'PORT=%s\nINBOX_DATA_DIR=%s\n' "$PORT" "$DATA" > "$APP/.env"
+printf 'PORT=%s\nBROKER_BIND=127.0.0.1\nINBOX_DATA_DIR=%s\n' "$PORT" "$DATA" > "$APP/.env"
 
 # Fake systemctl: logs every call; restart (re)starts node on APP/server.mjs.
 cat > "$T/systemctl" <<FAKE
@@ -17,7 +17,7 @@ cat > "$T/systemctl" <<FAKE
 echo "\$*" >> "$T/calls"
 if [ "\$1" = restart ]; then
   [ -f "$T/pid" ] && kill "\$(cat "$T/pid")" 2>/dev/null && sleep 0.3
-  PORT=$PORT nohup node "$APP/server.mjs" >"$T/svc.log" 2>&1 &
+  BROKER_BIND=127.0.0.1 PORT=$PORT nohup node "$APP/server.mjs" >"$T/svc.log" 2>&1 &
   echo \$! > "$T/pid"
 fi
 exit 0
@@ -56,4 +56,11 @@ if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/nocli.mjs" > "$T/out3" 2>&1; then
 grep -q 'nothing swapped' "$T/out3" || fail "snapshot failure message missing"
 [ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "swapped despite snapshot failure"
 
-echo "B8 ok: deploy, snapshot, explicit restart, broken-bundle rollback, snapshot-abort"
+# 4. Missing BROKER_BIND aborts before anything changes.
+sleep 1
+sed -i '/^BROKER_BIND=/d' "$APP/.env"
+if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/out4" 2>&1; then fail "deploy without BROKER_BIND succeeded"; fi
+grep -q 'BROKER_BIND is not set' "$T/out4" || { cat "$T/out4"; fail "missing-bind message"; }
+[ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "swapped despite missing bind"
+
+echo "B8 ok: deploy, snapshot, explicit restart, broken-bundle rollback, snapshot-abort, bind preflight"
