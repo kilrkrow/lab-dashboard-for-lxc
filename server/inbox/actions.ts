@@ -27,6 +27,14 @@ export interface Item {
   version: number;
 }
 
+export const RATE = { macrosPerHour: 10, flagsPerHour: 20 } as const;
+
+function rateLimit(db: Db, at: number, actor: Actor, action: string, max: number): void {
+  if (actor.kind !== 'agent') return;
+  const n = (db.prepare('SELECT count(*) AS c FROM audit WHERE actor = ? AND action = ? AND at > ?').get(actor.name, action, at - 3_600_000) as { c: number }).c;
+  if (n >= max) throw new InboxError('limit', `${action}: at most ${max} per hour per agent`);
+}
+
 export const LIMITS = { title: 200, description: 8192, note: 32768, label: 200, reason: 200, project: 64 } as const;
 
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
@@ -164,6 +172,7 @@ export function createMacro(ctx: Ctx, actor: Actor, input: CreateMacroInput, for
   }
   const at = ctx.now();
   return tx(ctx.db, () => {
+    rateLimit(ctx.db, at, actor, 'create_macro', RATE.macrosPerHour);
     let id = forcedId;
     if (id !== undefined) {
       if (parseId(id)?.kind !== 'macro') throw new InboxError('bad_id', 'forced id must be a macro id');
@@ -213,7 +222,7 @@ export function createMicro(ctx: Ctx, actor: Actor, input: CreateMicroInput): It
     const id = `${parent.id}-${word}`;
     ctx.db.prepare(`INSERT INTO items (id, kind, parent_id, seq, title, description, priority, assignee, created_by, created_at, updated_at, seen_at)
       VALUES (?, 'micro', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, parent.id, seq, title, description, priority, assignee, actor.name, at, at, at);
+      .run(id, parent.id, seq, title, description, priority, assignee, actor.name, at, at, actor.kind === 'owner' ? at : null);
     ctx.db.prepare('INSERT INTO revisions (item_id, title, description, actor, at) VALUES (?, ?, ?, ?, ?)').run(id, title, description, actor.name, at);
     audit(ctx.db, at, actor, 'create_micro', id, null, { parent: parent.id, title, priority, assignee });
     // A new wip micro under a flagged macro clears the macro's flag.
@@ -283,6 +292,7 @@ export function flagReady(ctx: Ctx, actor: Actor, rawId: unknown, expectedVersio
     checkVersion(item, expectedVersion);
     requireWip(item, 'flag_ready');
     if (item.ready) throw new InboxError('invalid_state', 'flag_ready: already flagged');
+    rateLimit(ctx.db, at, actor, 'flag_ready', RATE.flagsPerHour);
     bump(ctx.db, item.id, at, 'ready = 1, ready_by = ?, ready_at = ?, attention_at = ?', [actor.name, at, at]);
     ctx.db.prepare('INSERT INTO flag_history (item_id, ready, reason, actor, at) VALUES (?, 1, ?, ?, ?)').run(item.id, 'flag', actor.name, at);
     audit(ctx.db, at, actor, 'flag_ready', item.id, 0, 1);

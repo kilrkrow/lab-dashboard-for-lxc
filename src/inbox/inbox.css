@@ -1,0 +1,159 @@
+/* Inbox styles. Tokens copied from the mockups' common.css and scoped to inbox elements so the
+   existing tiles keep the app's global tokens. All sizes follow mockups 01, 02, 03 and 05. */
+.ib-panel, .ib-pill, .ib-hdr-icon, .app-version {
+  --ib-accent:#00f0ff; --ib-violet:#a5b4fc; --ib-bg:#0a0c12; --ib-glass:rgba(20,22,30,.92); --ib-glass2:rgba(255,255,255,.06);
+  --ib-border:rgba(255,255,255,.14); --ib-t1:#fff; --ib-t2:rgba(255,255,255,.80); --ib-t3:rgba(255,255,255,.66);
+  --ib-ok:#2ee6a6; --ib-warn:#ffc24b; --ib-bad:#ff5d6c; --ib-p0:#ff5d6c; --ib-p1:#ffc24b; --ib-p2:#7fd8ff; --ib-p3:#c9ccd6;
+  --ib-mono:"JetBrains Mono","DejaVu Sans Mono",ui-monospace,monospace;
+}
+
+/* ---- header pills (mockup 01) ---- */
+.ib-pill{position:relative;min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:0 14px;border-radius:22px;border:1px solid var(--ib-border);background:var(--ib-glass2);color:var(--ib-t1);
+  font:600 15px/1 Inter,system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.ib-pill:hover{border-color:rgba(0,240,255,.55)}
+.ib-inbox-btn{border-color:rgba(0,240,255,.55);background:rgba(0,240,255,.10)}
+.ib-badge{position:absolute;top:-7px;right:-7px;min-width:24px;height:24px;padding:0 6px;border-radius:12px;background:#ff5d6c;color:#14040a;
+  font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center;border:2px solid var(--ib-bg);line-height:1}
+.ib-hdr-icon{min-width:44px;min-height:44px;padding:0;justify-content:center;border-radius:22px}
+.ib-lab-pill{display:none}
+@media (min-width:900px){.ib-lab-pill{display:inline-flex}}
+
+/* ---- panel shell (mockup 02) ---- */
+.ib-panel{border:1px solid var(--ib-border);border-radius:16px;background:var(--ib-glass);padding:14px 12px 60px;color:var(--ib-t1);
+  font-family:Inter,"DejaVu Sans",system-ui,sans-serif;font-size:16px;margin:0 0 1.2rem;outline:none;
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+.ib-panel:focus-visible{box-shadow:0 0 0 2px var(--ib-accent)}
+.ib-h2{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ib-h2 h2{font-size:20px;font-weight:700;margin:0}
+.ib-h2-actions{display:flex;gap:8px;align-items:center}
+.ib-icon{min-width:44px;min-height:44px;border-radius:12px;border:1px solid var(--ib-border);background:var(--ib-glass2);color:var(--ib-t1);
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.ib-toggle{display:flex;margin:12px 0;border:1px solid var(--ib-border);border-radius:12px;overflow:hidden}
+.ib-toggle button{flex:1;min-height:44px;background:transparent;color:var(--ib-t2);border:0;font:700 15px Inter,system-ui,sans-serif;
+  border-right:1px solid var(--ib-border);cursor:pointer}
+.ib-toggle button:last-child{border-right:0}
+.ib-toggle button.ib-on{background:var(--ib-accent);color:#001418}
+.ib-filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+/* Chips are 36 px tall (mockup) with an invisible hit area that reaches 44 px. */
+.ib-chipf{position:relative;min-height:36px;padding:0 10px;border-radius:18px;border:1px solid var(--ib-border);color:var(--ib-t2);background:transparent;
+  font:400 13px Inter,system-ui,sans-serif;display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin:4px 0}
+.ib-chipf::after{content:"";position:absolute;left:0;right:0;top:-5px;bottom:-5px}
+/* Title and micro-row buttons keep the mockup's visual size; an invisible box makes the hit area 44 px. */
+.ib-title-btn{overflow:visible}
+.ib-title-text{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ib-inline-login{margin:0 1.25rem 1rem;padding:12px}
+.ib-chip-on{border-color:var(--ib-warn);color:#ffe2a3;background:rgba(255,194,75,.12)}
+
+/* ---- cards ---- */
+.ib-macro{border:1px solid var(--ib-border);border-radius:14px;padding:12px;margin-bottom:12px;background:rgba(255,255,255,.03)}
+.ib-title{font-weight:700;font-size:16px;line-height:1.3;margin:0;overflow-wrap:anywhere}
+.ib-macro-done .ib-title, .ib-macro-done .ib-title-btn{color:var(--ib-t2)}
+.ib-title-btn{all:unset;cursor:pointer;display:block;min-height:22px;padding:11px 0;margin:-11px 0}
+.ib-title-btn:focus-visible, .ib-mt:focus-visible{outline:2px solid var(--ib-accent);outline-offset:2px;border-radius:4px}
+.ib-id{font-family:var(--ib-mono);font-size:13px;color:var(--ib-accent);white-space:nowrap}
+.ib-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
+.ib-p{font-weight:800;font-size:13px;border-radius:7px;padding:3px 8px;color:#0b0d12;line-height:1.2}
+.ib-p0{background:var(--ib-p0)}.ib-p1{background:var(--ib-p1)}.ib-p2{background:var(--ib-p2)}.ib-p3{background:var(--ib-p3)}
+.ib-tag{font-size:13px;color:var(--ib-t2);border:1px solid var(--ib-border);border-radius:7px;padding:2px 7px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib-due{font-size:13px;color:var(--ib-t1);border:1px solid var(--ib-border);border-radius:7px;padding:2px 7px}
+.ib-overdue{background:rgba(255,93,108,.18);border-color:var(--ib-bad);color:#ffc2c8;font-weight:700}
+.ib-flag{background:rgba(255,194,75,.18);border:1px solid var(--ib-warn);color:#ffe2a3;font-weight:700;font-size:13px;border-radius:7px;padding:2px 7px;white-space:nowrap}
+.ib-plan{background:rgba(165,180,252,.16);border:1px solid var(--ib-violet);color:#dfe4ff;font-weight:700;font-size:13px;border-radius:7px;padding:2px 7px}
+.ib-micros{list-style:none;margin:10px 0 0;padding:0 0 0 10px;border-left:2px solid var(--ib-border)}
+.ib-micro{display:flex;gap:8px;align-items:center;padding:0;min-height:44px;border-bottom:1px dashed rgba(255,255,255,.10);flex-wrap:wrap}
+.ib-micro:last-child{border-bottom:0}
+.ib-mt{all:unset;cursor:pointer;flex:1 1 150px;font-size:15px;line-height:1.3;min-height:22px;padding:11px 0;overflow-wrap:anywhere}
+.ib-done .ib-mt{color:var(--ib-t3);text-decoration:line-through}
+.ib-check{width:22px;height:22px;border-radius:6px;border:2px solid var(--ib-t3);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.ib-done .ib-check{background:var(--ib-ok);border-color:var(--ib-ok);color:#03140d}
+.ib-pr{color:var(--ib-accent);font-size:13px;font-weight:700;text-decoration:underline;position:relative}
+.ib-pr::after{content:"";position:absolute;left:-6px;right:-6px;top:-14px;bottom:-14px}
+.ib-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center}
+.ib-btn{min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--ib-border);background:var(--ib-glass2);color:var(--ib-t1);
+  font:700 14px Inter,system-ui,sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.ib-btn:disabled{opacity:.6;cursor:default}
+.ib-primary{background:var(--ib-ok);color:#03140d;border-color:var(--ib-ok)}
+.ib-warn{border-color:var(--ib-warn);color:#ffe2a3}
+.ib-note{font-size:13px;color:var(--ib-t2);margin-top:6px;line-height:1.4}
+.ib-t1{color:var(--ib-t1)}
+.ib-confirm{margin-top:16px;border:1px solid var(--ib-bad);border-radius:14px;padding:12px;background:rgba(255,93,108,.08)}
+.ib-confirm .ib-title{font-weight:800}
+
+/* ---- menus, forms, states ---- */
+.ib-menu{position:relative;display:inline-flex}
+.ib-menu-pop{position:absolute;z-index:70;top:calc(100% + 4px);left:0;min-width:160px;max-height:280px;overflow:auto;padding:4px;
+  background:#14161e;border:1px solid var(--ib-border);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.5)}
+.ib-menu-item{display:flex;width:100%;min-height:44px;align-items:center;padding:0 12px;border:0;border-radius:8px;background:transparent;
+  color:var(--ib-t1);font:500 14px Inter,system-ui,sans-serif;cursor:pointer;text-align:left}
+.ib-menu-item:hover, .ib-menu-item:focus-visible{background:rgba(0,240,255,.12);outline:none}
+.ib-menu-item[aria-checked="true"]{color:var(--ib-accent);font-weight:700}
+.ib-panel :is(button, a, input, select, textarea, summary):focus-visible{outline:2px solid var(--ib-accent);outline-offset:2px}
+.ib-field{display:flex;flex-direction:column;gap:4px;margin-top:10px;font-size:13px;color:var(--ib-t2)}
+.ib-field input, .ib-field textarea, .ib-row-form input, .ib-row-form textarea, .ib-inline-field input, .ib-inline-field select{
+  min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--ib-border);background:rgba(0,0,0,.25);color:var(--ib-t1);
+  font:15px Inter,system-ui,sans-serif;width:100%}
+.ib-inline-field{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ib-t2);flex-wrap:wrap}
+.ib-inline-field input, .ib-inline-field select{width:auto}
+.ib-row-form{display:flex;gap:8px;margin-top:8px;align-items:stretch}
+.ib-row-form input, .ib-row-form textarea{flex:1;min-width:0}
+.ib-search{margin:0 0 10px}
+.ib-auth{padding:6px 2px}
+.ib-auth-title{font-size:17px;font-weight:800;margin:6px 0}
+.ib-qr-wrap{display:flex;justify-content:center;margin:12px 0}
+.ib-qr{border-radius:8px}
+.ib-manual summary{cursor:pointer;color:var(--ib-t2);font-size:13px;min-height:44px;display:flex;align-items:center}
+.ib-secret, .ib-codes code{font-family:var(--ib-mono);font-size:14px;color:var(--ib-accent);overflow-wrap:anywhere}
+.ib-codes{margin:10px 0 0 22px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+.ib-error{font-size:14px;color:#ffc2c8;background:rgba(255,93,108,.12);border:1px solid var(--ib-bad);border-radius:10px;padding:8px 10px;margin-top:10px}
+.ib-flash{font-size:14px;color:var(--ib-t1);background:rgba(0,240,255,.08);border:1px solid rgba(0,240,255,.35);border-radius:10px;padding:8px 10px;margin:0 0 10px}
+.ib-empty{color:var(--ib-t2);font-size:15px;text-align:center;padding:28px 8px}
+.ib-skel{height:92px;border-radius:14px;margin-bottom:12px;background:linear-gradient(90deg,rgba(255,255,255,.04),rgba(255,255,255,.08),rgba(255,255,255,.04));
+  background-size:200% 100%;animation:ib-shimmer 1.4s linear infinite}
+@keyframes ib-shimmer{to{background-position:-200% 0}}
+.ib-linkbtn{all:unset;cursor:pointer;color:var(--ib-accent);text-decoration:underline;font-family:var(--ib-mono);margin-left:8px;min-height:44px;display:inline-flex;align-items:center}
+.ib-back{margin-bottom:10px}
+.ib-desc{white-space:pre-wrap;font-size:15px;color:var(--ib-t2);margin-top:10px;overflow-wrap:anywhere}
+.ib-section{margin-top:14px}
+.ib-h4{font-size:13px;font-weight:800;letter-spacing:.08em;color:var(--ib-t2);text-transform:uppercase;margin:0 0 6px;cursor:default}
+details.ib-section summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+.ib-list{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px}
+.ib-list li{overflow-wrap:anywhere}
+.ib-notecard{border:1px solid var(--ib-border);border-radius:10px;padding:8px 10px}
+.ib-notebody{white-space:pre-wrap;font-size:14px;margin-top:4px}
+
+/* ---- layout: phone sheet vs docked column (mockup 05) ---- */
+.ib-layout{display:block}
+.ib-layout > .ib-panel{margin-left:0;margin-right:0}
+@media (min-width:1100px){
+  .ib-layout.ib-docked{display:grid;grid-template-columns:minmax(0,1fr) 460px;gap:16px;align-items:start}
+  .ib-docked .ib-docked-panel{position:sticky;top:6.5rem;max-height:calc(100vh - 6.5rem - 50px);overflow:auto;order:2;margin-bottom:50px}
+  .ib-docked .ib-main{order:1;min-width:0}
+  .ib-docked .vitals{grid-template-columns:1fr 1fr}
+  .ib-docked .dr7{grid-template-columns:1fr 1fr}
+}
+
+/* ---- existing header controls: 44 px targets and readable placeholder at every width ---- */
+header.glass .hdr-right > .pill-btn{min-height:44px;min-width:44px;justify-content:center;border-radius:22px}
+header.glass .search-trigger .ph{color:rgba(255,255,255,.66)}
+
+/* ---- header at phone widths: brand + three 44 px controls, never wrapping ---- */
+@media (max-width:620px){
+  .wrap{padding:.75rem .75rem 4rem}
+  header.glass{padding:.6rem .75rem;gap:10px;flex-wrap:nowrap;margin-bottom:12px;top:.5rem}
+  header.glass .brand{font-size:18px;font-weight:800;min-width:0;gap:.45rem}
+  header.glass .brand .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  header.glass .hdr-right{gap:8px;flex-shrink:0}
+  .search-trigger .ph, .search-trigger kbd{display:none}
+  .search-trigger{min-width:44px;min-height:44px;justify-content:center;border-radius:22px;padding:0}
+  .hdr-right > .pill-btn{min-width:44px;min-height:44px;justify-content:center;border-radius:22px;padding:0}
+  .badge-off .wan-text{display:none}
+}
+@media (max-width:400px){header.glass .brand .hex{display:none}}
+
+@media (prefers-reduced-motion:reduce){.ib-skel{animation:none}}
+
+/* Docked panel sits 16 px from the viewport edge, as in mockup 05. */
+@media (min-width:1100px){ .wrap:has(.ib-docked){padding-right:16px} }
+.ib-close{font-size:20px}
+.ib-check{font-size:14px}
