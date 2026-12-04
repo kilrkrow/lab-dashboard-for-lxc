@@ -55,7 +55,7 @@ before(async () => {
 after(() => { proc.kill(); });
 
 test('C1c listens on loopback only', async () => {
-  const lan = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal);
+  const lan = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && a['internal'] === false);
   if (lan) {
     const ok = await new Promise<boolean>((r) => {
       const s = net.connect({ host: lan.address, port }, () => { s.destroy(); r(true); });
