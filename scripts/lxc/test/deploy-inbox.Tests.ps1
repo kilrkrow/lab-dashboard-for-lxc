@@ -97,6 +97,7 @@ BeforeAll {
         $out = & pwsh -NoProfile -File "$($fx.Repo)/scripts/lxc/deploy-inbox.ps1" @a @More 2>&1 | ForEach-Object { "$_" }
         $log = Get-ChildItem $fx.Logs -Filter 'homelab-inbox-deploy-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
         $code = $LASTEXITCODE
+        if ($env:DINBOX_SHOW) { $out | ForEach-Object { Write-Host "| $_" } }
         if ($env:DINBOX_DEBUG) { Get-ChildItem $fx.Logs -Filter 'homelab-inbox-deploy-*.log' | ForEach-Object { Write-Host (Get-Content -Raw $_.FullName) } }
         return [pscustomobject]@{
             Code = $code; Lines = @($out); Text = ($out -join "`n")
@@ -310,5 +311,38 @@ Describe 'deploy-inbox.ps1 against the local fake target' -Skip:(-not $script:Ca
             $r = Invoke-Deploy $fx
             $r.Last | Should -Match '^FAIL checks: .* \(rolled back: no\)$'
         }
+    }
+}
+
+Describe 'deploy-inbox.ps1 static critic rules' {
+    BeforeAll {
+        $script:Text = Get-Content -Raw (Join-Path $PSScriptRoot '..\deploy-inbox.ps1')
+        $script:Lines = $script:Text -split "`n"
+    }
+    It 'never reads, copies or prints the ssh key (only Test-Path, -i, redaction)' {
+        $uses = $script:Lines | Where-Object { $_ -match '\$SshKey|LXC_SSH_KEY' -and $_ -notmatch '^\s*#' }
+        foreach ($l in $uses) { $l | Should -Not -Match 'Get-Content|ReadAll|Copy-Item|Set-Content|Out-File' -Because $l.Trim() }
+        foreach ($l in $uses) {
+            $x = $l -replace '\$\(if \(\$SshKey\)', ''   # the allowed "key set?" yes/no in the target line
+            if ($x -match '^\s*(Say|Write-Host|Write-Log)\b') { $x | Should -Not -Match '\$SshKey' -Because $l.Trim() }
+        }
+    }
+    It 'has no hardcoded address other than loopback, and no private host or container ids' {
+        $ips = [regex]::Matches($script:Text, '\b(\d{1,3}\.){3}\d{1,3}\b') | ForEach-Object { $_.Value } | Where-Object { $_ -ne '127.0.0.1' }
+        @($ips).Count | Should -Be 0
+        $script:Text | Should -Not -Match '(?i)\.lan\b|\.local\b|\.internal\b'
+    }
+    It 'has a rollback that covers static, broker, database and env, and reports it in the final line' {
+        $script:Text | Should -Match 'function Invoke-Rollback'
+        foreach ($k in 'restore\.ps1', 'prog_restored', 'db_restored', 'env_restored', 'rolled back: ') { $script:Text | Should -Match $k }
+    }
+    It 'only prints the .env variable names, never lines from it' {
+        $script:Text | Should -Not -Match '(?m)^\s*(cat|type|Get-Content)\b.*\.env\b'
+        $script:Text | Should -Not -Match 'grep(?! -Eq| -q)[^\n]*\$envf'
+    }
+    It 'stays PowerShell 5.1 compatible (no ?. ?? ternary, && or ||, -AsHashtable)' {
+        $code = [regex]::Replace($script:Text, "(?s)@'.*?\n'@", '')
+        $code = $code -replace '\$f && sh \$f', ''   # that && is inside the quoted remote (sh) command
+        $code | Should -Not -Match '\?\?|\?\.|\s\?\s.+\s:\s|&&|\|\||-AsHashtable'
     }
 }
