@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { addNote, createMacro, createMicro } from '../actions.js';
 import { MIGRATIONS, migrate } from '../schema.js';
-import { contentHash, exportPlain, prune, rowCounts, snapshot, verifySnapshot } from '../snapshot.js';
+import { backupRaw, contentHash, exportPlain, prune, rowCounts, snapshot, verifySnapshot } from '../snapshot.js';
 import { openDb } from '../sqlite.js';
 import { openStore, validateDataDir } from '../store.js';
 import { OWNER, fresh, tmpDir } from './helpers.js';
@@ -59,4 +59,23 @@ test('B7 data dir guard', () => {
   const s = openStore(d);
   assert.equal(s.dataDir, d);
   s.db.close();
+});
+
+test('B7 backup-raw copies the DB without migrating it; verify leaves the snapshot untouched', () => {
+  const dir = tmpDir();
+  assert.equal(backupRaw(path.join(dir, 'inbox.db'), path.join(dir, 'bk', 'none.db')), null);
+  const s = openStore(dir);
+  createMacro({ db: s.db, now: Date.now }, OWNER, { title: 'Backup probe' });
+  const before = contentHash(s.db);
+  s.db.close();
+  const out = path.join(dir, 'bk', 'inbox-x.db');
+  assert.equal(backupRaw(path.join(dir, 'inbox.db'), out), out);
+  assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+  assert.throws(() => backupRaw(path.join(dir, 'inbox.db'), out), /backup exists/);
+  const bytes = fs.readFileSync(out);
+  const v = verifySnapshot(out);
+  assert.equal(v.ok, true);
+  assert.equal(v.hash, before);
+  assert.ok(bytes.equals(fs.readFileSync(out)), 'verify must not change the snapshot file');
+  assert.equal(fs.existsSync(`${out}-wal`), false);
 });

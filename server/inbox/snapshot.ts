@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NO_DELETE_TABLES } from './schema.js';
-import { type Db, openDb } from './sqlite.js';
+import { type Db, openDbReadOnly } from './sqlite.js';
 
 export const DATA_TABLES = [...NO_DELETE_TABLES, 'id_counters'] as const;
 
@@ -17,6 +17,22 @@ export function snapshot(db: Db, dir: string, label: string, now: number): strin
   db.prepare('VACUUM INTO ?').run(file);
   fs.chmodSync(file, 0o600);
   return file;
+}
+
+/**
+ * Deploy backup: copies the database as it is now, WITHOUT running migrations, so a rollback can
+ * restore exactly what the previous release used. Returns null when there is no database yet.
+ */
+export function backupRaw(dbFile: string, outFile: string): string | null {
+  if (!fs.existsSync(dbFile)) return null;
+  if (fs.existsSync(outFile)) throw new Error(`backup exists: ${path.basename(outFile)}`);
+  fs.mkdirSync(path.dirname(outFile), { recursive: true, mode: 0o700 });
+  const db = openDbReadOnly(dbFile);
+  try { db.prepare('VACUUM INTO ?').run(outFile); } finally { db.close(); }
+  fs.chmodSync(outFile, 0o600);
+  const v = verifySnapshot(outFile);
+  if (!v.ok) { fs.rmSync(outFile, { force: true }); throw new Error(`backup failed integrity check: ${v.integrity}`); }
+  return outFile;
 }
 
 /** Keeps the newest `keep` snapshots; returns the removed file names. Never touches the live DB. */
@@ -46,9 +62,9 @@ export function contentHash(db: Db): string {
 
 export interface Verified { ok: boolean; integrity: string; counts: Record<string, number>; hash: string }
 
-/** Staged restore check: opens a snapshot read-only-in-practice and reports counts and hash. */
+/** Staged restore check: opens a snapshot read-only and reports counts and hash. */
 export function verifySnapshot(file: string): Verified {
-  const db = openDb(file);
+  const db = openDbReadOnly(file);
   try {
     const integrity = (db.prepare('PRAGMA integrity_check').get() as { integrity_check: string }).integrity_check;
     return { ok: integrity === 'ok', integrity, counts: rowCounts(db), hash: contentHash(db) };

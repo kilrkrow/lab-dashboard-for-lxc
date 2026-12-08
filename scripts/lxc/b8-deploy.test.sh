@@ -23,7 +23,7 @@ fi
 if [ "\$1" = restart ] && [ -f "$T/fail-restart" ]; then rm -f "$T/fail-restart"; exit 1; fi
 if [ "\$1" = restart ]; then
   [ -f "$T/pid" ] && kill "\$(cat "$T/pid")" 2>/dev/null && sleep 0.3
-  PORT=$PORT nohup node "$APP/server.mjs" >"$T/svc.log" 2>&1 &
+  PORT=$PORT nohup node "\${APP_DIR:-$APP}/server.mjs" >"$T/svc.log" 2>&1 &
   echo \$! > "$T/pid"
 fi
 exit 0
@@ -42,7 +42,7 @@ sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/out
 [ -L "$APP/server.mjs" ] || fail "server.mjs is not a symlink after deploy"
 ls "$APP/releases" | grep -qE '^[0-9]{8}T[0-9]{6}Z$' || fail "no stamped release"
 [ -f "$APP/releases/pre-symlink/server.mjs" ] || fail "previous plain file not kept"
-ls "$DATA/snapshots" | grep -q 'pre-deploy' || fail "no pre-deploy DB snapshot"
+ls "$DATA/deploy-backups" | grep -qE '^inbox-[0-9]{8}T[0-9]{6}Z\.db$' || fail "no pre-deploy DB backup"
 grep -q '^restart havenlab-broker$' "$T/calls" || fail "restart was not explicit"
 GOOD=$(readlink "$APP/server.mjs")
 BEFORE=$(rows)
@@ -70,4 +70,22 @@ grep -q 'restart failed; rolling back' "$T/out4" || { cat "$T/out4"; fail "resta
 grep -q 'rolled back to the previous release (healthy)' "$T/out4" || { cat "$T/out4"; fail "no healthy rollback after restart failure"; }
 [ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "symlink not restored after restart failure"
 
-echo "B8 ok: deploy, snapshot, explicit restart, broken-bundle rollback, snapshot-abort, failing-restart rollback"
+# 5. A release that changes the schema and then fails: rollback must restore the DB as it was.
+sleep 1
+hastable() { node -e 'const m=require("node:sqlite");const d=new (m.DatabaseSync)(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) c FROM sqlite_master WHERE name=?").get("zz_v2").c);d.close()' "$1" 2>/dev/null; }
+{ printf 'if (process.argv[2] !== "inbox") { const { DatabaseSync } = await import("node:sqlite"); const d = new DatabaseSync("%s/inbox.db"); d.exec("CREATE TABLE zz_v2 (x)"); d.close(); process.exit(1); }\n' "$DATA"; cat "$ROOT/dist-server/server.mjs"; } > "$T/migrating.mjs"
+if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/migrating.mjs" > "$T/out5" 2>&1; then cat "$T/out5"; fail "migrating broken deploy reported success"; fi
+grep -q 'DB restored from deploy-backups' "$T/out5" || { cat "$T/out5"; fail "DB was not restored on rollback"; }
+grep -q 'rolled back to the previous release (healthy)' "$T/out5" || { cat "$T/out5"; fail "no healthy rollback after schema change"; }
+[ "$(hastable "$DATA/inbox.db")" = 0 ] || fail "rolled-back DB still has the new schema"
+ls "$DATA"/deploy-backups/rolled-back-*/inbox.db >/dev/null 2>&1 || fail "migrated DB copy not kept"
+[ "$(rows)" = "$BEFORE" ] || fail "DB row count changed after DB restore"
+[ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "symlink not restored after schema change"
+
+# 6. First-ever deploy (no previous server.mjs) that fails: no rollback target, service left stopped.
+APP2="$T/app2"; mkdir -p "$APP2"; printf 'PORT=%s\n' "$PORT" > "$APP2/.env"
+"$T/systemctl" stop havenlab-broker
+if APP_DIR="$APP2" HEALTH_TRIES=2 sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/broken.mjs" > "$T/out6" 2>&1; then fail "first broken deploy reported success"; fi
+grep -q 'first deploy: no previous release' "$T/out6" || { cat "$T/out6"; fail "first-deploy failure message missing"; }
+
+echo "B8 ok: deploy, backup, explicit restart, broken-bundle rollback, backup-abort, failing-restart rollback, DB restore, first-deploy"
