@@ -1,7 +1,7 @@
 {
   "name": "dashboard",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -18,10 +18,12 @@
     "broker:bundle": "node scripts/bundle-server.mjs",
     "test:server": "node --import tsx --test \"server/inbox/__tests__/*.test.ts\" && node scripts/run-b8.mjs",
     "lint:words": "node scripts/gen-inbox-words.mjs --check",
-    "scan:h1": "node scripts/h1-scan.mjs"
+    "scan:h1": "node scripts/h1-scan.mjs",
+    "ui:check": "npm run build && node --import tsx scripts/inbox-ui-check.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.11.0",
+    "qrcode-generator": "2.0.4",
     "react": "^19.2.5",
     "react-dom": "^19.2.5"
   },

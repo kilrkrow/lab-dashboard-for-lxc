@@ -4,7 +4,9 @@
  */
 import { assign, getItem, registerAgent } from './actions.js';
 import { schemaVersion } from './schema.js';
+import fs from 'node:fs';
 import path from 'node:path';
+import { AuthStore } from './auth/store.js';
 import { backupRaw, exportPlain, prune, rowCounts, snapshot, verifySnapshot } from './snapshot.js';
 import { openStore, validateDataDir } from './store.js';
 
@@ -23,7 +25,40 @@ const USAGE = `usage: inbox <command>
   verify <snapshot-file>     integrity check, row counts and content hash
   backup-raw <file>          copy the DB as-is, no migration (deploy rollback); prints 'none' if no DB
   register-agent <name>      register an agent name (owner)
-  assign <id> <agent|none>   assign or unassign an item (owner)`;
+  assign <id> <agent|none>   assign or unassign an item (owner)
+  enable | disable           turn the inbox panel and /api/inbox on or off (default off)
+  set-passcode               read a new owner passcode from stdin; revokes all sessions
+  reset-totp                 drop the authenticator and recovery codes; revokes all sessions
+  setup-code                 new one-time setup code for the first login (before enrolment)
+  unlock                     clear login rate limits (all clients)
+  revoke-sessions            log out every owner session
+  auth-status                passcode set, enrolled, recovery codes left, live sessions`;
+
+/** Reads one line from stdin without echoing it when stdin is a terminal. */
+export async function readSecretLine(prompt: string): Promise<string> {
+  const stdin = process.stdin;
+  if (stdin.isTTY) {
+    process.stderr.write(prompt);
+    stdin.setRawMode(true);
+  }
+  return new Promise((resolve) => {
+    let buf = '';
+    const onData = (d: Buffer) => {
+      for (const ch of d.toString('utf8')) {
+        if (ch === '\n' || ch === '\r') { done(); return; }
+        if (ch === '\u0003') { if (stdin.isTTY) stdin.setRawMode(false); process.exit(130); }
+        if (ch === '\u007f') buf = buf.slice(0, -1); else buf += ch;
+      }
+    };
+    const done = () => {
+      stdin.off('data', onData); stdin.off('end', done);
+      if (stdin.isTTY) { stdin.setRawMode(false); process.stderr.write('\n'); }
+      stdin.pause();
+      resolve(buf);
+    };
+    stdin.on('data', onData); stdin.on('end', done); stdin.resume();
+  });
+}
 
 export async function runCli(argv: string[], out: (s: string) => void = (s) => console.log(s)): Promise<number> {
   const [cmd, ...args] = argv;
@@ -44,6 +79,8 @@ export async function runCli(argv: string[], out: (s: string) => void = (s) => c
     } catch (err) { out(`error: ${(err as Error).message}`); return 1; }
   }
   const store = openStore(process.env.INBOX_DATA_DIR ?? '');
+  const auth = new AuthStore(store.dataDir);
+  const flag = path.join(store.dataDir, 'inbox-enabled');
   const ctx = { db: store.db, now: Date.now };
   try {
     switch (cmd) {
@@ -79,6 +116,42 @@ export async function runCli(argv: string[], out: (s: string) => void = (s) => c
         out(`${updated.id} -> ${updated.assignee ?? 'unassigned'}`);
         return 0;
       }
+      case 'enable':
+        fs.writeFileSync(flag, 'on\n', { mode: 0o600 });
+        out('inbox enabled');
+        return 0;
+      case 'disable':
+        fs.rmSync(flag, { force: true });
+        out('inbox disabled');
+        return 0;
+      case 'set-passcode': {
+        const a = await readSecretLine('new passcode: ');
+        const b = process.stdin.isTTY ? await readSecretLine('again: ') : a;
+        if (a !== b) { out('error: passcodes differ'); return 1; }
+        const setup = auth.setPasscode(a);
+        out('passcode set; all sessions revoked');
+        if (setup) out(`one-time setup code for the first login (valid 24 h, shown once): ${setup}`);
+        return 0;
+      }
+      case 'reset-totp':
+        out('authenticator and recovery codes cleared; all sessions revoked; enrol again at next login');
+        out(`one-time setup code for that login (valid 24 h, shown once): ${auth.resetTotp()}`);
+        return 0;
+      case 'setup-code': {
+        if (auth.status().enrolled) { out('error: already enrolled; use reset-totp to enrol a new authenticator'); return 1; }
+        out(`one-time setup code for the first login (valid 24 h, shown once): ${auth.resetTotp()}`);
+        return 0;
+      }
+      case 'unlock':
+        auth.unlock();
+        out('login rate limits cleared');
+        return 0;
+      case 'revoke-sessions':
+        out(`revoked ${auth.revokeSessions()} session(s)`);
+        return 0;
+      case 'auth-status':
+        out(JSON.stringify({ inbox: fs.existsSync(flag) ? 'on' : 'off', ...auth.status() }, null, 2));
+        return 0;
       default:
         out(USAGE);
         return 2;

@@ -1,4 +1,20 @@
-# Inbox: data core (S1)
+# Inbox
+
+## S2: owner panel
+
+S2 adds owner login (passcode + authenticator app, recovery codes), the session API, the inbox
+panel and badge in the dashboard header, and the feature flag. See [api.md](api.md) for routes and
+[npm.md](npm.md) for the proxy settings made by hand.
+
+New owner commands: `enable | disable | set-passcode | setup-code | reset-totp | unlock | revoke-sessions | auth-status`.
+`set-passcode` reads from stdin without echo and prints a one-time setup code (24 h) that the
+first browser login needs, so nobody else who learns the passcode can enrol first. Saving the dashboard config now needs an owner login.
+The broker refuses to start without `BROKER_BIND` (use `127.0.0.1`; any other address logs a
+warning). Set `INBOX_ALLOWED_ORIGINS=https://<dashboard-host>` when a proxy rewrites `Host`.
+
+Local UI check: `INBOX_UI_OUT=<dir> [INBOX_MOCKUP_DIR=<dir>] npm run ui:check`.
+
+## S1: data core
 
 The inbox is a small task store for the owner and their agents. S1 ships the data core only:
 schema, rules, IDs, history, snapshots, export, an owner command line and the deploy script.

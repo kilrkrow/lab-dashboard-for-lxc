@@ -33,8 +33,15 @@
  *   LAB_EXPECTED_STOPPED  comma list of guest/container names or vmids that are off on purpose
  *   CONFIG_PATH      /etc/haven/config.json        (default: ../public/config.json)
  *   PORT             3000
+ *   BROKER_BIND      REQUIRED listen address, an IP literal (use 127.0.0.1); wildcards refused
+ *   INBOX_DATA_DIR   inbox + owner-login data dir (absolute, outside webroot/dist/git)
+ *   INBOX_OWNER_LABEL label shown for owner actions (default "owner")
+ *   INBOX_ALLOWED_ORIGINS optional comma list of extra allowed origins (https://host)
  */
 
+import { validateBind, validatePort, isLoopbackBind } from './inbox/bind.js';
+import { InboxHttp } from './inbox/http.js';
+import { validateDataDir } from './inbox/store.js';
 import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
@@ -91,7 +98,20 @@ const _agHost       = e('ADGUARD_HOST') || e('ADGUARD_URL', 'http://127.0.0.1');
 const AG_URL        = normalizeUrl(_agHost, 'http');
 const AG_USER       = e('ADGUARD_USER',  'admin');
 const AG_PASS       = e('ADGUARD_PASS');
-const PORT          = parseInt(e('PORT', '3000'), 10);
+const PORT          = validatePort('PORT', e('PORT', '3000'), 3000);
+const BROKER_BIND   = validateBind('BROKER_BIND', e('BROKER_BIND'));
+if (!isLoopbackBind(BROKER_BIND)) {
+  console.warn(`[havenlab-broker] WARNING: BROKER_BIND=${BROKER_BIND} is not loopback; the broker is reachable without the proxy. Use 127.0.0.1.`);
+}
+if (!e('INBOX_ALLOWED_ORIGINS')) {
+  console.warn('[havenlab-broker] note: INBOX_ALLOWED_ORIGINS is empty; behind a proxy that rewrites Host, logins and config saves get 403 until it lists the public https origin.');
+}
+const INBOX_DATA_DIR = e('INBOX_DATA_DIR') ? validateDataDir(e('INBOX_DATA_DIR')) : undefined;
+const inbox = new InboxHttp({
+  dataDir: INBOX_DATA_DIR,
+  ownerLabel: e('INBOX_OWNER_LABEL', 'owner'),
+  allowedOrigins: e('INBOX_ALLOWED_ORIGINS').split(',').map((s) => s.trim()).filter(Boolean),
+});
 declare const __SERVER_VERSION__: string | undefined;
 const SERVER_VERSION = typeof __SERVER_VERSION__ === 'string' ? __SERVER_VERSION__ : 'dev';
 
@@ -1430,19 +1450,22 @@ const server = http.createServer(async (req, res) => {
 
   const json = (data: unknown, status = 200) => {
     const body = JSON.stringify(data);
-    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(body);
   };
 
-  // CORS preflight
+  // Same-origin only: no CORS headers anywhere, and no preflight grants.
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,PUT,OPTIONS', 'access-control-allow-headers': 'content-type' });
+    res.writeHead(405, { allow: 'GET, POST, PUT' });
     return res.end();
   }
 
   try {
     const q = new URL(url, 'http://localhost').searchParams;
     const force = q.get('refresh') === '1' || q.get('force') === '1';
+
+    // Owner login (/api/auth/*) and the inbox (/api/inbox/*, behind the feature flag)
+    if (await inbox.handle(req, res, pathname, q)) return;
 
     // Liveness for the deploy script: version only, no upstream calls, no config.
     if (pathname === '/api/health')   return json({ ok: true, version: SERVER_VERSION });
@@ -1470,7 +1493,6 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         'content-type': icon.type || 'image/png',
         'cache-control': 'public, max-age=3600',
-        'access-control-allow-origin': '*',
       });
       return res.end(icon.body);
     }
@@ -1489,6 +1511,8 @@ const server = http.createServer(async (req, res) => {
 
     // PUT /api/config — save edited config to disk + push to GitHub
     if (pathname === '/api/config' && req.method === 'PUT') {
+      // Saving config (which also pushes to GitHub) needs an owner session + CSRF header.
+      if (!inbox.requireOwner(req, res)) return;
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = Buffer.concat(chunks).toString('utf8');
@@ -1523,8 +1547,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`[havenlab-broker] :${PORT}  config=${CONFIG_PATH}`);
+server.listen(PORT, BROKER_BIND, () => {
+  console.log(`[havenlab-broker] ${BROKER_BIND}:${PORT}  config=${CONFIG_PATH}  inbox=${inbox.enabled() ? 'on' : 'off'}`);
   console.log(`  UniFi: ${UNIFI_URL} ${UNIFI_API_KEY ? '(API key)' : UNIFI_USER ? '(user/pass)' : '(no auth)'}`);
   console.log(`  Proxmox: ${PX_URL} node=${PX_NODE} token=${PX_TOKEN ? 'set' : 'MISSING'}`);
   console.log(`  AdGuard: ${AG_URL} user=${AG_USER} pass=${AG_PASS ? 'set' : 'MISSING'}`);
