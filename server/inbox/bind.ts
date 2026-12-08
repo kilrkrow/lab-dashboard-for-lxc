@@ -25,3 +25,8 @@ export function validatePort(name: string, value: string | undefined, fallback: 
   if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`${name}=${value} is not a valid port`);
   return n;
 }
+
+/** True for 127.0.0.0/8 and ::1. */
+export function isLoopbackBind(addr: string): boolean {
+  return addr === '::1' || /^127\./.test(addr) || /^::ffff:127\./i.test(addr);
+}

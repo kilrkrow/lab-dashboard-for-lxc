@@ -39,7 +39,7 @@
  *   INBOX_ALLOWED_ORIGINS optional comma list of extra allowed origins (https://host)
  */
 
-import { validateBind, validatePort } from './inbox/bind.js';
+import { validateBind, validatePort, isLoopbackBind } from './inbox/bind.js';
 import { InboxHttp } from './inbox/http.js';
 import { validateDataDir } from './inbox/store.js';
 import http from 'node:http';
@@ -100,6 +100,12 @@ const AG_USER       = e('ADGUARD_USER',  'admin');
 const AG_PASS       = e('ADGUARD_PASS');
 const PORT          = validatePort('PORT', e('PORT', '3000'), 3000);
 const BROKER_BIND   = validateBind('BROKER_BIND', e('BROKER_BIND'));
+if (!isLoopbackBind(BROKER_BIND)) {
+  console.warn(`[havenlab-broker] WARNING: BROKER_BIND=${BROKER_BIND} is not loopback; the broker is reachable without the proxy. Use 127.0.0.1.`);
+}
+if (!e('INBOX_ALLOWED_ORIGINS')) {
+  console.warn('[havenlab-broker] note: INBOX_ALLOWED_ORIGINS is empty; behind a proxy that rewrites Host, logins and config saves get 403 until it lists the public https origin.');
+}
 const INBOX_DATA_DIR = e('INBOX_DATA_DIR') ? validateDataDir(e('INBOX_DATA_DIR')) : undefined;
 const inbox = new InboxHttp({
   dataDir: INBOX_DATA_DIR,
