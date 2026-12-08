@@ -92,8 +92,9 @@ if [ -n "${INBOX_DATA_DIR:-}" ]; then
     die "DB backup failed; nothing swapped"
   fi
   BK_OUT=$(tail -n 1 "$REL/db-backup.out")
-  if [ "$BK_OUT" = none ]; then log "no inbox DB yet; nothing to back up"
-  else DB_BACKUP="$BK_DIR/inbox-$STAMP.db"; log "DB backup taken: deploy-backups/inbox-$STAMP.db"; fi
+  if [ -f "$BK_DIR/inbox-$STAMP.db" ]; then DB_BACKUP="$BK_DIR/inbox-$STAMP.db"; log "DB backup taken: deploy-backups/inbox-$STAMP.db"
+  elif [ "$BK_OUT" = none ]; then log "no inbox DB yet; nothing to back up"
+  else restore_nginx_file; die "DB backup produced no file; nothing swapped"; fi
 else
   log "INBOX_DATA_DIR unset; no inbox DB to back up"
 fi
@@ -127,6 +128,19 @@ health() {
   return 1
 }
 
+# Rollback check: the previous release may predate /api/health (pre-symlink), so any HTTP answer
+# from the port counts as "running" there.
+health_any() {
+  i=0
+  while [ "$i" -lt "$HEALTH_TRIES" ]; do
+    if "$NODE" -e 'fetch(process.argv[1]).then((r) => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1));' "$HEALTH_URL" 2>/dev/null; then
+      return 0
+    fi
+    i=$((i + 1)); sleep 1
+  done
+  return 1
+}
+
 # Every failure after the swap (restart, nginx reload, health) goes through rollback(), so a
 # non-zero exit under set -eu can never leave the new release live.
 rollback() {
@@ -139,7 +153,7 @@ rollback() {
     die "first deploy: no previous release to roll back to; service left stopped"
   fi
   swap "$PREV"
-  if "$SYSTEMCTL" restart "$SERVICE" && health; then die "rolled back to the previous release (healthy)"; fi
+  if "$SYSTEMCTL" restart "$SERVICE" && health_any; then die "rolled back to the previous release (healthy)"; fi
   die "rolled back, but the previous release is not healthy either"
 }
 
