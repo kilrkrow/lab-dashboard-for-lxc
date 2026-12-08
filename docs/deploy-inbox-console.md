@@ -5,6 +5,7 @@ on Windows PowerShell, one command per line. Placeholders: `<CTID>` (container i
 `<lxc-user>@<lxc-host>` (your ssh config entry), `<data-dir>` (the inbox data folder, outside
 the web root, e.g. under `/var/lib`). Values come from your ssh config and Proxmox; none are
 stored in this repo. `deploy.ps1`/`restore.ps1` read `LXC_USER`, `LXC_HOST`, `LXC_PATH`.
+Drop `sudo` if you log in to the container as root. Broker first, then the static site.
 
 ## 1. Snapshot the container (2 min)
 
@@ -24,7 +25,17 @@ Add to `/opt/havenlab-broker/.env` (names only here): `INBOX_DATA_DIR` (`<data-d
 (`https://<dashboard-host>`; the container's nginx rewrites `Host`, so without it S2 logins and
 config saves get 403). Optional: `INBOX_OWNER_LABEL`.
 
-## 3. Static site (2 min)
+## 3. Broker: stamp, back up DB, swap, restart (3 min)
+
+```powershell
+.\scripts\lxc\deploy-broker.ps1
+```
+
+This bundles `server.mjs`, copies it with `deploy-broker.sh` to the container and runs it:
+new `releases/<stamp>/`, DB copy in `<data-dir>/deploy-backups/`, symlink swap, explicit
+`systemctl restart havenlab-broker`, health check, automatic rollback (program and DB) on failure.
+
+## 4. Static site (2 min)
 
 ```powershell
 git checkout main
@@ -34,16 +45,6 @@ git pull
 
 `deploy.ps1` runs `npm run check`, backs up the live web root into `backups\lxc-<stamp>`, then
 syncs `dist/` only. It does not touch the broker.
-
-## 4. Broker: stamp, back up DB, swap, restart (3 min)
-
-```powershell
-.\scripts\lxc\deploy-broker.ps1
-```
-
-This bundles `server.mjs`, copies it with `deploy-broker.sh` to the container and runs it:
-new `releases/<stamp>/`, DB copy in `<data-dir>/deploy-backups/`, symlink swap, explicit
-`systemctl restart havenlab-broker`, health check, automatic rollback (program and DB) on failure.
 
 ## 5. nginx
 
