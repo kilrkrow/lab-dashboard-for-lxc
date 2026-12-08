@@ -29,6 +29,8 @@ const USAGE = `usage: inbox <command>
   enable | disable           turn the inbox panel and /api/inbox on or off (default off)
   set-passcode               read a new owner passcode from stdin; revokes all sessions
   reset-totp                 drop the authenticator and recovery codes; revokes all sessions
+  setup-code                 new one-time setup code for the first login (before enrolment)
+  unlock                     clear login rate limits (all clients)
   revoke-sessions            log out every owner session
   auth-status                passcode set, enrolled, recovery codes left, live sessions`;
 
@@ -126,13 +128,23 @@ export async function runCli(argv: string[], out: (s: string) => void = (s) => c
         const a = await readSecretLine('new passcode: ');
         const b = process.stdin.isTTY ? await readSecretLine('again: ') : a;
         if (a !== b) { out('error: passcodes differ'); return 1; }
-        auth.setPasscode(a);
+        const setup = auth.setPasscode(a);
         out('passcode set; all sessions revoked');
+        if (setup) out(`one-time setup code for the first login (valid 24 h, shown once): ${setup}`);
         return 0;
       }
       case 'reset-totp':
-        auth.resetTotp();
         out('authenticator and recovery codes cleared; all sessions revoked; enrol again at next login');
+        out(`one-time setup code for that login (valid 24 h, shown once): ${auth.resetTotp()}`);
+        return 0;
+      case 'setup-code': {
+        if (auth.status().enrolled) { out('error: already enrolled; use reset-totp to enrol a new authenticator'); return 1; }
+        out(`one-time setup code for the first login (valid 24 h, shown once): ${auth.resetTotp()}`);
+        return 0;
+      }
+      case 'unlock':
+        auth.unlock();
+        out('login rate limits cleared');
         return 0;
       case 'revoke-sessions':
         out(`revoked ${auth.revokeSessions()} session(s)`);

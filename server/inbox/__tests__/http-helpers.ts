@@ -13,6 +13,8 @@ export const PASS = 'test-passcode-only-for-tests';
 
 export interface Harness {
   base: string; host: string; dir: string; clock: { t: number }; inbox: InboxHttp;
+  /** One-time setup code printed by set-passcode (needed for the first enrolment). */
+  setup: string;
   close(): Promise<void>;
   client(): Client;
   /** Enrols with the test passcode and returns a logged-in client plus the secret and codes. */
@@ -54,7 +56,7 @@ export async function startHarness(opts: { enabled?: boolean } = {}): Promise<Ha
   const now = () => clock.t;
   const store = openStore(dir, now);
   for (const n of ['planner-a', 'agent-a', 'agent-b', 'agent-c']) registerAgent({ db: store.db, now }, OWNER, n);
-  new AuthStore(dir, now).setPasscode(PASS);
+  const setup = new AuthStore(dir, now).setPasscode(PASS)!;
   if (opts.enabled !== false) fs.writeFileSync(path.join(dir, 'inbox-enabled'), 'on');
   const inbox = new InboxHttp({ dataDir: dir, now, store });
   const server = http.createServer(async (req, res) => {
@@ -74,13 +76,13 @@ export async function startHarness(opts: { enabled?: boolean } = {}): Promise<Ha
   const base = `http://${host}`;
   const code = (secret: string, off = 0) => totp(base32Decode(secret), clock.t + off * 30_000);
   const h: Harness = {
-    base, host, dir, clock, inbox,
+    base, host, dir, clock, inbox, setup,
     close: () => new Promise((r) => { server.closeAllConnections(); server.close(() => { store.db.close(); r(); }); }),
     client: () => new Client(base),
     code,
     async enrol() {
       const c = new Client(base);
-      const start = await c.post('/api/auth/login', { passcode: PASS });
+      const start = await c.post('/api/auth/login', { passcode: PASS, setup: h.setup });
       if (!start.body.enrol) throw new Error('no enrol ticket: ' + JSON.stringify(start.body));
       const secret = start.body.enrol.secret as string;
       const done = await c.post('/api/auth/enrol/confirm', { id: start.body.enrol.id, code: code(secret) });

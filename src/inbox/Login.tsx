@@ -86,7 +86,7 @@ export function LoginFlow({ onDone }: { onDone?: () => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      const body = state.enrolled ? (useRecovery ? { passcode, recovery: code } : { passcode, code: code.trim() }) : { passcode };
+      const body = state.enrolled ? (useRecovery ? { passcode, recovery: code } : { passcode, code: code.trim() }) : { passcode, setup: code.trim() };
       const r = await api<{ enrol?: Ticket; ok?: boolean }>('POST', '/api/auth/login', body);
       setPasscode(''); setCode('');
       if (r.enrol) { setTicket(r.enrol); return; }
@@ -103,7 +103,11 @@ export function LoginFlow({ onDone }: { onDone?: () => void }) {
         <label className="ib-field"><span>{useRecovery ? 'Recovery code' : '6-digit code'}</span>
           <input inputMode={useRecovery ? 'text' : 'numeric'} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} required /></label>
       )}
-      {!state.enrolled && <p className="ib-note">First login: the passcode starts authenticator setup.</p>}
+      {!state.enrolled && (
+        <label className="ib-field"><span>Setup code</span>
+          <input autoComplete="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} required /></label>
+      )}
+      {!state.enrolled && <p className="ib-note">First login: use the setup code that <code>inbox set-passcode</code> printed on the server.</p>}
       {error && <p className="ib-error" role="alert">{error}</p>}
       <div className="ib-actions">
         <button className="ib-btn ib-primary" disabled={busy}>{state.enrolled ? 'Log in' : 'Continue'}</button>

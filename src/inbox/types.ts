@@ -30,7 +30,7 @@ export interface Detail {
 
 export interface AuthState {
   available: boolean; enrolled?: boolean; inbox: boolean; authenticated?: boolean;
-  reenrol?: boolean; csrf?: string | null; lockedUntil?: number | null;
+  reenrol?: boolean; csrf?: string | null; setupPending?: boolean;
 }
 
 export interface Filters { assignee: string; priority: string; project: string; ready: boolean }

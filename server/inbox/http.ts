@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import * as A from './actions.js';
-import { AuthError, AuthStore } from './auth/store.js';
+import { AuthError, AuthStore, safeEqual } from './auth/store.js';
 import { isInboxError } from './errors.js';
 import type { Actor } from './policy.js';
 import { computeBadge, listItems, search, type ListFilter, type View } from './query.js';
@@ -68,8 +68,27 @@ export function originOk(req: IncomingMessage, allowed: string[] = []): boolean 
   let host: string;
   try { host = new URL(origin).host.toLowerCase(); } catch { return false; }
   if (allowed.map((a) => a.toLowerCase().replace(/\/$/, '')).includes(origin.toLowerCase())) return true;
-  const hosts = [first(req.headers.host), first(req.headers['x-forwarded-host'])].filter(Boolean).map((h) => h!.toLowerCase());
-  return hosts.includes(host);
+  // Only the Host header counts; X-Forwarded-Host is not trusted. Behind a proxy that rewrites
+  // Host, list the public origin in INBOX_ALLOWED_ORIGINS.
+  return (first(req.headers.host) ?? '').toLowerCase() === host;
+}
+
+const csrfOk = (req: IncomingMessage, csrf: string) => safeEqual(first(req.headers[CSRF_HEADER]), csrf);
+
+const isLoopback = (a: string | undefined) => !!a && (a === '::1' || /^(::ffff:)?127\./.test(a));
+
+/**
+ * Client key for login rate limits. A forwarded address is trusted only when the direct peer
+ * is loopback (the local reverse proxy): the right-most X-Forwarded-For entry, then X-Real-IP.
+ */
+export function clientKey(req: IncomingMessage): string {
+  const peer = req.socket.remoteAddress ?? 'unknown';
+  if (!isLoopback(peer)) return peer;
+  const xff = req.headers['x-forwarded-for'];
+  const list = (Array.isArray(xff) ? xff.join(',') : xff ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const real = first(req.headers['x-real-ip']);
+  const fwd = list[list.length - 1] ?? real;
+  return fwd && fwd.length <= 64 ? fwd : peer;
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -121,7 +140,7 @@ export class InboxHttp {
     const s = this.session(req);
     if (!s) { err(res, 401, 'unauthenticated', 'log in to save'); return false; }
     if (!originOk(req, this.opts.allowedOrigins)) { err(res, 403, 'bad_origin', 'cross-origin request refused'); return false; }
-    if (req.headers[CSRF_HEADER] !== s.csrf) { err(res, 403, 'csrf', 'missing or wrong CSRF header'); return false; }
+    if (!csrfOk(req, s.csrf)) { err(res, 403, 'csrf', 'missing or wrong CSRF header'); return false; }
     if (s.reenrol) { err(res, 403, 'reenrol_required', 'set up the authenticator again first'); return false; }
     return true;
   }
@@ -151,7 +170,7 @@ export class InboxHttp {
       const s = this.session(req);
       return send(res, 200, {
         available: st.passcodeSet, enrolled: st.enrolled, inbox: this.enabled(),
-        authenticated: !!s, reenrol: s?.reenrol ?? false, csrf: s?.csrf ?? null, lockedUntil: st.lockedUntil,
+        authenticated: !!s, reenrol: s?.reenrol ?? false, csrf: s?.csrf ?? null, setupPending: st.setupPending,
       });
     }
     const routes = ['/api/auth/login', '/api/auth/enrol/start', '/api/auth/enrol/confirm', '/api/auth/logout', '/api/auth/logout-all'];
@@ -164,27 +183,27 @@ export class InboxHttp {
     const token = cookieValue(req, COOKIE);
     try {
       if (pathname === '/api/auth/login') {
-        const r = auth.login({ passcode: body.passcode, code: body.code, recovery: body.recovery });
+        const r = await auth.login({ passcode: body.passcode, code: body.code, recovery: body.recovery, setup: body.setup }, clientKey(req));
         if (r.enrol) return send(res, 200, { enrol: r.enrol });
         return send(res, 200, { ok: true, csrf: r.session!.csrf, reenrol: r.session!.reenrol }, { 'set-cookie': sessionCookie(r.session!.sessionToken) });
       }
       if (pathname === '/api/auth/enrol/confirm') {
         const s = this.session(req);
-        if (s && req.headers[CSRF_HEADER] !== s.csrf) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
-        const r = auth.confirmEnrol(body.id, body.code, s ? token : undefined);
+        if (s && !csrfOk(req, s.csrf)) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
+        const r = auth.confirmEnrol(body.id, body.code, s ? token : undefined, clientKey(req));
         return send(res, 200, { ok: true, csrf: r.session.csrf, recoveryCodes: r.recoveryCodes }, { 'set-cookie': sessionCookie(r.session.sessionToken) });
       }
       // The rest need a session and the CSRF header.
       const s = this.session(req);
       if (!s) return err(res, 401, 'unauthenticated', 'log in first');
-      if (req.headers[CSRF_HEADER] !== s.csrf) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
+      if (!csrfOk(req, s.csrf)) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
       if (pathname === '/api/auth/enrol/start') return send(res, 200, { enrol: auth.startReenrol(token!) });
       if (pathname === '/api/auth/logout') { auth.logout(token); return send(res, 200, { ok: true }, { 'set-cookie': clearCookie }); }
       auth.revokeSessions();
       return send(res, 200, { ok: true }, { 'set-cookie': clearCookie });
     } catch (e) {
       if (e instanceof AuthError) {
-        const status = e.code === 'locked' ? 429 : e.code === 'invalid_credentials' || e.code === 'unauthenticated' ? 401 : 400;
+        const status = e.code === 'locked' ? 429 : e.code === 'busy' ? 503 : e.code === 'invalid_credentials' || e.code === 'unauthenticated' ? 401 : 400;
         return err(res, status, e.code, e.message, e.until ? { until: e.until } : undefined);
       }
       throw e;
@@ -201,7 +220,7 @@ export class InboxHttp {
     if (s.reenrol) return err(res, 403, 'reenrol_required', 'set up the authenticator again first');
     if (method === 'POST') {
       if (!originOk(req, this.opts.allowedOrigins)) return err(res, 403, 'bad_origin', 'cross-origin request refused');
-      if (req.headers[CSRF_HEADER] !== s.csrf) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
+      if (!csrfOk(req, s.csrf)) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
     }
     const ctx: A.Ctx = { db: this.db(), now: this.now };
     const o = this.owner;

@@ -8,18 +8,22 @@ Request bodies are capped at 64 KB. Errors are `{ "error": { "code", "message", 
 | Method | Path | Needs | Notes |
 |---|---|---|---|
 | GET | `/api/auth/state` | - | `{ configured, loggedIn, reenrol, csrf?, inbox }` |
-| POST | `/api/auth/login` | Origin | `{ passcode, code }` or `{ passcode, recovery }`. First login returns `{ enrol }` (QR data) instead of a session |
+| POST | `/api/auth/login` | Origin | `{ passcode, code }` or `{ passcode, recovery }`. First login is `{ passcode, setup }` (the one-time code printed by `inbox set-passcode`) and returns `{ enrol }` (QR data) instead of a session |
 | POST | `/api/auth/enrol/confirm` | Origin | `{ id, code }`. Returns 8 recovery codes once and revokes other sessions |
 | POST | `/api/auth/enrol/start` | session, CSRF | Re-enrol the authenticator |
 | POST | `/api/auth/logout` | session, CSRF | This browser |
 | POST | `/api/auth/logout-all` | session, CSRF | Every session |
 
 Session cookie `inbox_sid`: HttpOnly, Secure, SameSite=Strict, Path=/. Idle timeout 12 h (sliding),
-absolute 7 days. Five wrong attempts lock login for 15 minutes (429 with `until`).
+absolute 7 days. Five wrong attempts from one client lock that client for 15 minutes (429 with
+`until`); other clients are not affected. After 50 wrong attempts from all clients within 15
+minutes, every attempt must wait 3 s after the last failure (global slow mode). Nobody is locked
+out. The client is the TCP peer; `X-Forwarded-For` (right-most entry) or `X-Real-IP` is used only
+when the peer is loopback (the local proxy). `inbox unlock` clears all limits.
 
 Every POST, and `PUT /api/config`, needs:
 
-- an `Origin` matching the request host (or `INBOX_ALLOWED_ORIGINS`), and `Sec-Fetch-Site` absent or `same-origin`;
+- an `Origin` matching the `Host` header or listed in `INBOX_ALLOWED_ORIGINS` (`X-Forwarded-Host` is ignored), and `Sec-Fetch-Site` absent or `same-origin`. Behind a proxy that rewrites `Host` (the container's nginx does), set `INBOX_ALLOWED_ORIGINS=https://<dashboard-host>`;
 - the `x-inbox-csrf` header equal to the session's CSRF token.
 
 ## Inbox (`/api/inbox/*`, 404 while the flag file is absent)

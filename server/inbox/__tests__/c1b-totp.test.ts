@@ -39,7 +39,12 @@ test('C1b enrolment order: passcode alone gives a ticket and no cookie; file is 
   const h = await startHarness();
   try {
     const c = h.client();
-    const r = await c.post('/api/auth/login', { passcode: PASS });
+    // M2: the passcode alone cannot start the first enrolment; the CLI setup code is required
+    const noSetup = await c.post('/api/auth/login', { passcode: PASS });
+    assert.equal(noSetup.status, 400); assert.equal(noSetup.body.error.code, 'setup_required'); assert.equal(noSetup.body.enrol, undefined);
+    const badSetup = await c.post('/api/auth/login', { passcode: PASS, setup: 'aaaaa-bbbbb' });
+    assert.equal(badSetup.status, 401); assert.equal(badSetup.body.enrol, undefined);
+    const r = await c.post('/api/auth/login', { passcode: PASS, setup: h.setup });
     assert.equal(r.status, 200);
     assert.ok(r.body.enrol.otpauth.startsWith('otpauth://totp/'));
     assert.equal(r.headers['set-cookie'], undefined);
@@ -63,13 +68,18 @@ test('C1b reset-totp and set-passcode revoke every session; old codes and old pa
   try {
     const { c, secret, codes } = await h.enrol();
     const auth = new AuthStore(h.dir, () => h.clock.t);
-    auth.resetTotp();
+    const newSetup = auth.resetTotp();
     assert.equal((await c.get('/api/inbox/items')).status, 401);
     h.clock.t += 31_000;
-    const again = await h.client().post('/api/auth/login', { passcode: PASS, code: h.code(secret) });
-    assert.ok(again.body.enrol, 'after reset the passcode starts enrolment');
+    const noSetup = await h.client().post('/api/auth/login', { passcode: PASS, code: h.code(secret) });
+    assert.equal(noSetup.body.error.code, 'setup_required');
+    const old = await h.client().post('/api/auth/login', { passcode: PASS, setup: h.setup });
+    assert.equal(old.status, 401, 'the first setup code was used up by the first enrolment');
+    const again = await h.client().post('/api/auth/login', { passcode: PASS, setup: newSetup });
+    assert.ok(again.body.enrol, 'after reset the passcode + new setup code starts enrolment');
     assert.equal(again.headers['set-cookie'], undefined);
     assert.ok(!(await h.client().post('/api/auth/login', { passcode: PASS, recovery: codes[1] })).headers['set-cookie']);
+    h.setup = newSetup;
     const e2 = await h.enrol();
     auth.setPasscode('a-brand-new-passcode');
     assert.equal((await e2.c.get('/api/inbox/items')).status, 401);

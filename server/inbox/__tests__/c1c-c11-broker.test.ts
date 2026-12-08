@@ -34,11 +34,11 @@ test('C1c broker refuses to start with BROKER_BIND unset, empty or a wildcard', 
   }
 });
 
-let proc: ChildProcess; let port: number; let logs = ''; let dir: string;
+let proc: ChildProcess; let port: number; let logs = ''; let dir: string; let setup = '';
 before(async () => {
   dir = tmpDir();
   port = await freePort();
-  new AuthStore(dir).setPasscode(PASS);
+  setup = new AuthStore(dir).setPasscode(PASS)!;
   fs.writeFileSync(path.join(dir, 'inbox-enabled'), 'on');
   proc = spawn(process.execPath, ['--import', 'tsx', MAIN], {
     env: baseEnv({ BROKER_BIND: '127.0.0.1', PORT: String(port), INBOX_DATA_DIR: dir, CONFIG_PATH: path.join(dir, 'config.json') }),
@@ -91,7 +91,7 @@ test('C11 config save needs a session; existing reads still work; no CORS anywhe
   }
   // owner login, then the config save passes auth (it then fails upstream: no GitHub token here)
   const c = new Client(base);
-  const start = await c.post('/api/auth/login', { passcode: PASS });
+  const start = await c.post('/api/auth/login', { passcode: PASS, setup });
   const secret = start.body.enrol.secret as string;
   const conf = await c.post('/api/auth/enrol/confirm', { id: start.body.enrol.id, code: totp(base32Decode(secret), Date.now()) });
   assert.equal(conf.status, 200);
@@ -102,7 +102,7 @@ test('C11 config save needs a session; existing reads still work; no CORS anywhe
   assert.equal(items.headers['access-control-allow-origin'], undefined);
   // C1 grep: nothing secret in the broker logs
   await new Promise((r) => setTimeout(r, 200));
-  for (const s of [secret, PASS, start.body.enrol.otpauth, ...conf.body.recoveryCodes, c.cookie.split('=')[1]]) {
+  for (const s of [secret, PASS, setup, start.body.enrol.otpauth, ...conf.body.recoveryCodes, c.cookie.split('=')[1]]) {
     assert.ok(!logs.includes(s), 'secret material in logs');
   }
 });

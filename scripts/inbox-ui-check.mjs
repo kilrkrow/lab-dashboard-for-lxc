@@ -35,7 +35,7 @@ const freePort = () => new Promise((r) => { const s = net.createServer().listen(
 async function startBroker(variant, { enabled = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `inbox-ui-${variant}-`));
   seed(dir, variant);
-  new AuthStore(dir).setPasscode(PASS);
+  const setup = new AuthStore(dir).setPasscode(PASS);
   if (enabled) fs.writeFileSync(path.join(dir, 'inbox-enabled'), 'on');
   const port = await freePort();
   const proc = spawn(process.execPath, [path.join(ROOT, 'dist-server/server.mjs')], {
@@ -49,7 +49,7 @@ async function startBroker(variant, { enabled = true } = {}) {
   }
   // Owner login: passcode -> enrolment ticket -> confirm with a TOTP from the test secret.
   const post = (p, body, cookie = '') => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', origin: base, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
-  const t1 = await (await post('/api/auth/login', { passcode: PASS })).json();
+  const t1 = await (await post('/api/auth/login', { passcode: PASS, setup })).json();
   const conf = await post('/api/auth/enrol/confirm', { id: t1.enrol.id, code: totp(base32Decode(t1.enrol.secret), Date.now()) });
   const cookie = conf.headers.get('set-cookie').split(';')[0];
   return { dir, port, base, proc, cookie, secret: t1.enrol.secret, stop: () => proc.kill() };
