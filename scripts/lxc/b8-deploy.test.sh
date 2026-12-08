@@ -11,10 +11,16 @@ PORT=$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{
 APP="$T/app"; DATA="$T/data"; mkdir -p "$APP" "$DATA"
 printf 'PORT=%s\nINBOX_DATA_DIR=%s\n' "$PORT" "$DATA" > "$APP/.env"
 
-# Fake systemctl: logs every call; restart (re)starts node on APP/server.mjs.
+# Fake systemctl: logs every call; restart (re)starts node on APP/server.mjs; stop kills it.
+# If T/fail-restart exists, the next restart stops the service, fails to start it, exits 1 once.
 cat > "$T/systemctl" <<FAKE
 #!/bin/sh
 echo "\$*" >> "$T/calls"
+if [ "\$1" = stop ] || [ "\$1" = restart ]; then
+  [ -f "$T/pid" ] && kill "\$(cat "$T/pid")" 2>/dev/null && sleep 0.3
+  rm -f "$T/pid"
+fi
+if [ "\$1" = restart ] && [ -f "$T/fail-restart" ]; then rm -f "$T/fail-restart"; exit 1; fi
 if [ "\$1" = restart ]; then
   [ -f "$T/pid" ] && kill "\$(cat "$T/pid")" 2>/dev/null && sleep 0.3
   PORT=$PORT nohup node "$APP/server.mjs" >"$T/svc.log" 2>&1 &
@@ -56,4 +62,12 @@ if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/nocli.mjs" > "$T/out3" 2>&1; then
 grep -q 'nothing swapped' "$T/out3" || fail "snapshot failure message missing"
 [ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "swapped despite snapshot failure"
 
-echo "B8 ok: deploy, snapshot, explicit restart, broken-bundle rollback, snapshot-abort"
+# 4. systemctl restart itself fails (exit 1) after the swap: must roll back, not exit with the new release live.
+sleep 1
+touch "$T/fail-restart"
+if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/out4" 2>&1; then cat "$T/out4"; fail "deploy with failing restart reported success"; fi
+grep -q 'restart failed; rolling back' "$T/out4" || { cat "$T/out4"; fail "restart failure did not trigger rollback"; }
+grep -q 'rolled back to the previous release (healthy)' "$T/out4" || { cat "$T/out4"; fail "no healthy rollback after restart failure"; }
+[ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "symlink not restored after restart failure"
+
+echo "B8 ok: deploy, snapshot, explicit restart, broken-bundle rollback, snapshot-abort, failing-restart rollback"

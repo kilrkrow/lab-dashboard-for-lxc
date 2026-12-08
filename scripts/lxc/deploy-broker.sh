@@ -100,21 +100,28 @@ if [ -n "$NGINX_SRC" ]; then
   fi
 fi
 
+# Every failure after the swap (restart, nginx reload, health) goes through rollback(), so a
+# non-zero exit under set -eu can never leave the new release live.
+rollback() {
+  log "$1; rolling back"
+  "$SYSTEMCTL" stop "$SERVICE" || true
+  if [ -n "$NGINX_BACKUP" ]; then cp -p "$NGINX_BACKUP" "$NGINX_SITE"
+  elif [ -n "$NGINX_SRC" ]; then rm -f "$NGINX_SITE"; fi
+  [ -n "$NGINX_SRC" ] && { "$SYSTEMCTL" reload nginx || true; }
+  if [ -z "$PREV" ]; then
+    die "first deploy: no previous release to roll back to; service left stopped"
+  fi
+  swap "$PREV"
+  if "$SYSTEMCTL" restart "$SERVICE" && health; then die "rolled back to the previous release (healthy)"; fi
+  die "rolled back, but the previous release is not healthy either"
+}
+
 swap "$REL/server.mjs"
 log "swapped server.mjs -> releases/$STAMP"
-"$SYSTEMCTL" restart "$SERVICE"
-[ -n "$NGINX_SRC" ] && "$SYSTEMCTL" reload nginx
-
-if health; then
-  log "healthy"
-else
-  log "health check failed; rolling back"
-  if [ -n "$PREV" ]; then swap "$PREV"; fi
-  if [ -n "$NGINX_BACKUP" ]; then cp -p "$NGINX_BACKUP" "$NGINX_SITE"; "$SYSTEMCTL" reload nginx || true; fi
-  "$SYSTEMCTL" restart "$SERVICE"
-  if health; then die "rolled back to the previous release (healthy)"; fi
-  die "rolled back, but the previous release is not healthy either"
-fi
+"$SYSTEMCTL" restart "$SERVICE" || rollback "restart failed"
+if [ -n "$NGINX_SRC" ]; then "$SYSTEMCTL" reload nginx || rollback "nginx reload failed"; fi
+health || rollback "health check failed"
+log "healthy"
 
 # Keep the newest KEEP_RELEASES stamped releases (pre-symlink is never pruned).
 ls -1 "$APP_DIR/releases" | grep -E '^[0-9]{8}T[0-9]{6}Z$' | sort -r | tail -n +"$((KEEP_RELEASES + 1))" | while read -r old; do
