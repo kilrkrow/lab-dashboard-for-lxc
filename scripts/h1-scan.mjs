@@ -1,12 +1,11 @@
 // H1 scan: added lines only. Fails on private addresses, internal hostnames, secrets and
-// forbidden name tokens (kept here only as salted hashes, never in plain text).
+// forbidden name tokens (supplied at run time, never stored in the repo; see below).
 //
 //   node scripts/h1-scan.mjs [--base <ref>] [--pr-body <file>] [--no-artifacts]
 //
 // Scans: `git diff -U0 <base>...HEAD` added lines, commit messages in <base>..HEAD,
 // an optional PR body file, and the built server bundle. Prints rule + location, never the match.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -15,16 +14,30 @@ const base = opt('--base') ?? process.env.H1_BASE ?? 'origin/main';
 const prBody = opt('--pr-body');
 const artifacts = !args.includes('--no-artifacts');
 
-const SALT = 'h1-scan-v1';
-const NAME_HASHES = new Set([
-  '6a630d9060ddb46b1506be1a891c1b515718b5e0ff1e32a84734810426a916d9',
-  'd950dc02fa9a9c1f5ef3722a2bf5eac516a6a353037d4e81c9b32ebf2ab0bddf',
-  '2dc8d3975d70d07e1e6ac7571691fec04527ae640a7518ec94d9831b94d57bfd',
-  'a3776090169cf76c39213a618f915b666c8a7bd820eed75079e1ed61fca43097',
-  '6a2c57602d691e6e7cf6bd9d5197b1a63e86b25d40cd8bae23572c8f03131b6c',
-  '58038c1401a2f9d0a66967755518cc58bc2c6343deb5f4f7ff3773a0349ed476',
-]);
-const hash = (t) => createHash('sha256').update(`${SALT}:${t}`).digest('hex');
+// Forbidden name tokens are NOT stored in this public repo, not even hashed (a public salt makes
+// hashes reversible). They come from the H1_NAMES secret (comma or newline separated) or a local
+// untracked file named by H1_NAMES_FILE. Without either, the name rule is skipped with a notice;
+// set H1_REQUIRE_NAMES=1 to fail instead. Matches are never printed.
+function loadNames() {
+  let raw = process.env.H1_NAMES ?? '';
+  const f = process.env.H1_NAMES_FILE;
+  if (!raw && f) {
+    try { raw = fs.readFileSync(f, 'utf8'); } catch { console.error('H1 scan: H1_NAMES_FILE could not be read'); process.exit(2); }
+  }
+  return new Set(raw.split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter((s) => /^[a-z0-9]{3,}$/.test(s)));
+}
+const NAMES = loadNames();
+if (NAMES.size === 0) {
+  const msg = 'H1 scan: name rule SKIPPED (no H1_NAMES secret or H1_NAMES_FILE); other rules still run';
+  if (process.env.H1_REQUIRE_NAMES === '1') { console.error(msg.replace('SKIPPED', 'REQUIRED but missing')); process.exit(2); }
+  console.log(process.env.GITHUB_ACTIONS ? `::warning::${msg}` : msg);
+}
+const nameHit = (line) => {
+  const low = line.toLowerCase();
+  const toks = new Set(low.match(/[a-z0-9]+/g) ?? []);
+  for (const n of NAMES) if (toks.has(n) || (n.length >= 5 && low.includes(n))) return true;
+  return false;
+};
 
 const RULES = [
   ['rfc1918', /\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b/],
@@ -42,9 +55,7 @@ function scanLine(where, line, { namesOnly = false } = {}) {
     if (namesOnly && !NAME_ONLY.has(rule)) continue;
     if (re.test(line)) findings.push(`${rule} ${where}`);
   }
-  for (const tok of line.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
-    if (NAME_HASHES.has(hash(tok))) { findings.push(`forbidden-name ${where}`); break; }
-  }
+  if (nameHit(line)) findings.push(`forbidden-name ${where}`);
 }
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', maxBuffer: 64 << 20 });

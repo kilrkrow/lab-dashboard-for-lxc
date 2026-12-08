@@ -4,11 +4,11 @@
  */
 import { assign, getItem, registerAgent } from './actions.js';
 import { schemaVersion } from './schema.js';
-import { exportPlain, prune, rowCounts, snapshot, verifySnapshot } from './snapshot.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AuthStore } from './auth/store.js';
-import { openStore } from './store.js';
+import { backupRaw, exportPlain, prune, rowCounts, snapshot, verifySnapshot } from './snapshot.js';
+import { openStore, validateDataDir } from './store.js';
 
 declare const __SERVER_VERSION__: string | undefined;
 export const SERVER_VERSION = typeof __SERVER_VERSION__ === 'string' ? __SERVER_VERSION__ : 'dev';
@@ -23,6 +23,7 @@ const USAGE = `usage: inbox <command>
   prune [keep]               keep the newest N snapshots (default 14)
   export <dir>               plain JSON + Markdown export and attachments manifest
   verify <snapshot-file>     integrity check, row counts and content hash
+  backup-raw <file>          copy the DB as-is, no migration (deploy rollback); prints 'none' if no DB
   register-agent <name>      register an agent name (owner)
   assign <id> <agent|none>   assign or unassign an item (owner)
   enable | disable           turn the inbox panel and /api/inbox on or off (default off)
@@ -66,6 +67,14 @@ export async function runCli(argv: string[], out: (s: string) => void = (s) => c
     const v = verifySnapshot(args[0]);
     out(JSON.stringify(v, null, 2));
     return v.ok ? 0 : 1;
+  }
+  if (cmd === 'backup-raw') {
+    if (!args[0] || !path.isAbsolute(args[0])) { out(USAGE); return 2; }
+    try {
+      const dir = validateDataDir(process.env.INBOX_DATA_DIR ?? '');
+      out(backupRaw(path.join(dir, 'inbox.db'), args[0]) ?? 'none');
+      return 0;
+    } catch (err) { out(`error: ${(err as Error).message}`); return 1; }
   }
   const store = openStore(process.env.INBOX_DATA_DIR ?? '');
   const auth = new AuthStore(store.dataDir);

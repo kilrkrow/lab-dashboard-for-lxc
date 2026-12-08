@@ -57,6 +57,13 @@ export function openDb(file: string, timeoutMs = 5000): Db {
   return db;
 }
 
+/** Read-only connection: sets no journal mode or other pragmas, so the file is not changed. */
+export function openDbReadOnly(file: string, timeoutMs = 5000): Db {
+  const mod = loadSqlite();
+  const Ctor = (mod as unknown as { Database?: typeof SqliteNs.DatabaseSync }).Database ?? mod.DatabaseSync;
+  return new Ctor(file, { readOnly: true, timeout: timeoutMs });
+}
+
 /** Runs fn inside BEGIN IMMEDIATE (single writer). Rolls back on any throw. */
 export function tx<T>(db: Db, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

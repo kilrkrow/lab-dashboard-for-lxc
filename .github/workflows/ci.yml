@@ -37,4 +37,5 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           H1_BASE: origin/${{ github.base_ref }}
+          H1_NAMES: ${{ secrets.H1_NAMES }}
         run: npm run scan:h1

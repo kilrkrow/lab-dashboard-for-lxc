@@ -3,9 +3,12 @@
 #
 #   deploy-broker.sh <path-to-new-server.mjs> [nginx-site-file]
 #
-# Steps: stamp the artifact into releases/<stamp>/, take a DB snapshot with the NEW
-# artifact's CLI (abort before any swap if that fails), swap the server.mjs symlink,
-# restart explicitly, health-check with retries, and roll back automatically on failure.
+# Steps: stamp the artifact into releases/<stamp>/, check any nginx site file, copy the inbox
+# DB as-is (no migration) into INBOX_DATA_DIR/deploy-backups/ with the NEW artifact's CLI
+# (abort before any swap if that fails), swap the server.mjs symlink, restart explicitly,
+# health-check with retries. On any failure after the swap it stops the service, restores the
+# DB from that backup (the migrated copy is kept in deploy-backups/rolled-back-<stamp>/),
+# restores the previous program and nginx file, and restarts.
 # The systemd unit is unchanged: it keeps running <APP_DIR>/server.mjs.
 #
 # Environment (all optional):
@@ -72,15 +75,51 @@ elif [ -f "$APP_DIR/server.mjs" ]; then
   log "kept the current plain server.mjs as releases/pre-symlink"
 fi
 
-# DB snapshot through the new artifact (also applies no migration: snapshot opens, migrates
-# with its own pre-migration snapshot, then snapshots). Abort before the swap on failure.
-if [ -n "${INBOX_DATA_DIR:-}" ]; then
-  INBOX_DATA_DIR="$INBOX_DATA_DIR" "$NODE" "$REL/server.mjs" inbox snapshot "pre-deploy" >/dev/null \
-    || die "DB snapshot failed; nothing swapped"
-  log "DB snapshot taken"
-else
-  log "INBOX_DATA_DIR unset; no inbox DB to snapshot"
+NGINX_BACKUP=""
+restore_nginx_file() {
+  [ -n "$NGINX_SRC" ] || return 0
+  if [ -n "$NGINX_BACKUP" ]; then cp -p "$NGINX_BACKUP" "$NGINX_SITE"; else rm -f "$NGINX_SITE"; fi
+}
+if [ -n "$NGINX_SRC" ]; then
+  [ -n "${NGINX_SITE:-}" ] || die "NGINX_SITE must be set to install an nginx site file"
+  if [ -f "$NGINX_SITE" ]; then NGINX_BACKUP="$REL/nginx-site.prev"; cp -p "$NGINX_SITE" "$NGINX_BACKUP"; fi
+  cp "$NGINX_SRC" "$REL/nginx-site"
+  cp "$NGINX_SRC" "$NGINX_SITE"
+  if ! "$NGINX" -t >/dev/null 2>&1; then
+    restore_nginx_file
+    die "nginx -t failed; site file restored, nothing swapped"
+  fi
 fi
+
+# DB backup through the new artifact's CLI, taken BEFORE anything can migrate the database.
+DB_FILE=""; DB_BACKUP=""; BK_DIR=""
+if [ -n "${INBOX_DATA_DIR:-}" ]; then
+  DB_FILE="$INBOX_DATA_DIR/inbox.db"
+  BK_DIR="$INBOX_DATA_DIR/deploy-backups"
+  if ! INBOX_DATA_DIR="$INBOX_DATA_DIR" "$NODE" "$REL/server.mjs" inbox backup-raw "$BK_DIR/inbox-$STAMP.db" > "$REL/db-backup.out" 2>&1; then
+    restore_nginx_file
+    die "DB backup failed; nothing swapped"
+  fi
+  BK_OUT=$(tail -n 1 "$REL/db-backup.out")
+  if [ "$BK_OUT" = none ]; then log "no inbox DB yet; nothing to back up"
+  else DB_BACKUP="$BK_DIR/inbox-$STAMP.db"; log "DB backup taken: deploy-backups/inbox-$STAMP.db"; fi
+else
+  log "INBOX_DATA_DIR unset; no inbox DB to back up"
+fi
+
+# Puts the database back exactly as the previous release left it. Service must be stopped.
+restore_db() {
+  [ -n "$DB_FILE" ] || return 0
+  aside="$BK_DIR/rolled-back-$STAMP"
+  mkdir -p "$aside" && chmod 700 "$aside"
+  for f in "$DB_FILE" "$DB_FILE-wal" "$DB_FILE-shm"; do [ -e "$f" ] && mv -f "$f" "$aside/"; done
+  if [ -n "$DB_BACKUP" ]; then
+    cp "$DB_BACKUP" "$DB_FILE" && chmod 600 "$DB_FILE"
+    log "DB restored from deploy-backups/inbox-$STAMP.db (new copy kept in deploy-backups/rolled-back-$STAMP)"
+  else
+    log "no DB before this deploy; the new one was moved to deploy-backups/rolled-back-$STAMP"
+  fi
+}
 
 swap() { ln -sfn "$1" "$APP_DIR/server.mjs.next" && mv -f "$APP_DIR/server.mjs.next" "$APP_DIR/server.mjs"; }
 
@@ -97,36 +136,36 @@ health() {
   return 1
 }
 
-NGINX_BACKUP=""
-if [ -n "$NGINX_SRC" ]; then
-  [ -n "${NGINX_SITE:-}" ] || die "NGINX_SITE must be set to install an nginx site file"
-  if [ -f "$NGINX_SITE" ]; then NGINX_BACKUP="$REL/nginx-site.prev"; cp -p "$NGINX_SITE" "$NGINX_BACKUP"; fi
-  cp "$NGINX_SRC" "$REL/nginx-site"
-  cp "$NGINX_SRC" "$NGINX_SITE"
-  if ! "$NGINX" -t >/dev/null 2>&1; then
-    [ -n "$NGINX_BACKUP" ] && cp -p "$NGINX_BACKUP" "$NGINX_SITE"
-    die "nginx -t failed; site file restored, nothing swapped"
+# Every failure after the swap (restart, nginx reload, health) goes through rollback(), so a
+# non-zero exit under set -eu can never leave the new release live.
+rollback() {
+  log "$1; rolling back"
+  "$SYSTEMCTL" stop "$SERVICE" || true
+  restore_db || log "DB restore FAILED: restore deploy-backups/inbox-$STAMP.db by hand"
+  restore_nginx_file
+  [ -n "$NGINX_SRC" ] && { "$SYSTEMCTL" reload nginx || true; }
+  if [ -z "$PREV" ]; then
+    die "first deploy: no previous release to roll back to; service left stopped"
   fi
-fi
+  swap "$PREV"
+  if "$SYSTEMCTL" restart "$SERVICE" && health; then die "rolled back to the previous release (healthy)"; fi
+  die "rolled back, but the previous release is not healthy either"
+}
 
 swap "$REL/server.mjs"
 log "swapped server.mjs -> releases/$STAMP"
-"$SYSTEMCTL" restart "$SERVICE"
-[ -n "$NGINX_SRC" ] && "$SYSTEMCTL" reload nginx
-
-if health; then
-  log "healthy"
-else
-  log "health check failed; rolling back"
-  if [ -n "$PREV" ]; then swap "$PREV"; fi
-  if [ -n "$NGINX_BACKUP" ]; then cp -p "$NGINX_BACKUP" "$NGINX_SITE"; "$SYSTEMCTL" reload nginx || true; fi
-  "$SYSTEMCTL" restart "$SERVICE"
-  if health; then die "rolled back to the previous release (healthy)"; fi
-  die "rolled back, but the previous release is not healthy either"
-fi
+"$SYSTEMCTL" restart "$SERVICE" || rollback "restart failed"
+if [ -n "$NGINX_SRC" ]; then "$SYSTEMCTL" reload nginx || rollback "nginx reload failed"; fi
+health || rollback "health check failed"
+log "healthy"
 
 # Keep the newest KEEP_RELEASES stamped releases (pre-symlink is never pruned).
 ls -1 "$APP_DIR/releases" | grep -E '^[0-9]{8}T[0-9]{6}Z$' | sort -r | tail -n +"$((KEEP_RELEASES + 1))" | while read -r old; do
   [ "$APP_DIR/releases/$old" = "$REL" ] || rm -rf "$APP_DIR/releases/$old"
 done
+if [ -n "$BK_DIR" ] && [ -d "$BK_DIR" ]; then
+  ls -1 "$BK_DIR" | grep -E '^inbox-[0-9]{8}T[0-9]{6}Z\.db$' | sort -r | tail -n +"$((KEEP_RELEASES + 1))" | while read -r old; do
+    rm -f "$BK_DIR/$old"
+  done
+fi
 log "done: releases/$STAMP"

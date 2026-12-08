@@ -72,11 +72,20 @@ The broker gains one route, `GET /api/health`, which returns `{ ok, version }` a
 `scripts/lxc/deploy-broker.ps1` from Windows (copies the bundle and the script, then runs it).
 
 1. Stamps the artifact into `releases/<UTC stamp>/server.mjs`.
-2. Takes a DB snapshot with the new artifact's own CLI; aborts before any swap if that fails.
+2. Copies the inbox DB as it is (`inbox backup-raw`, no migration) into
+   `$INBOX_DATA_DIR/deploy-backups/inbox-<stamp>.db` with the new artifact's CLI; aborts before
+   any swap if that fails. Keeps 5 backups.
 3. Swaps `server.mjs` as a symlink (the systemd unit is unchanged). A plain `server.mjs` found on
    the first run is kept as `releases/pre-symlink`.
 4. Restarts the service explicitly and health-checks `/api/health` with retries.
-5. Rolls back to the previous release automatically on failure. Keeps 5 stamped releases.
+5. If the restart, the nginx reload or the health check fails: stops the service, puts the DB
+   back from that backup (the new DB is kept in `deploy-backups/rolled-back-<stamp>/`), restores
+   the previous program and nginx file, and restarts. On a first-ever deploy there is nothing to
+   roll back to, so the service is left stopped. Keeps 5 stamped releases.
+
+Manual rollback to an earlier release: stop the service, copy the matching
+`deploy-backups/inbox-<stamp>.db` to `inbox.db` (remove `inbox.db-wal` and `inbox.db-shm`),
+point `server.mjs` at `releases/<previous stamp>/server.mjs`, start the service.
 
 ## Tests
 

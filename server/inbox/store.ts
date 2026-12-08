@@ -23,11 +23,14 @@ export function validateDataDir(dir: string | undefined, forbiddenRoots: string[
 export function openStore(dataDir: string, now: () => number = Date.now, forbiddenRoots?: string[]): Store {
   const dir = validateDataDir(dataDir, forbiddenRoots);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(dir, 0o700); } catch { /* best effort: not the owner */ }
   const dbFile = path.join(dir, 'inbox.db');
   const snapshotDir = path.join(dir, 'snapshots');
   const db = openDb(dbFile);
   selfCheck(db);
   migrate(db, { snapshot: (label) => snapshot(db, snapshotDir, label, now()) });
-  try { fs.chmodSync(dbFile, 0o600); } catch { /* best effort */ }
+  for (const f of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) {
+    try { fs.chmodSync(f, 0o600); } catch { /* best effort: may not exist yet */ }
+  }
   return { db, dataDir: dir, dbFile, snapshotDir };
 }

@@ -11,13 +11,19 @@ PORT=$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{
 APP="$T/app"; DATA="$T/data"; mkdir -p "$APP" "$DATA"
 printf 'PORT=%s\nBROKER_BIND=127.0.0.1\nINBOX_DATA_DIR=%s\n' "$PORT" "$DATA" > "$APP/.env"
 
-# Fake systemctl: logs every call; restart (re)starts node on APP/server.mjs.
+# Fake systemctl: logs every call; restart (re)starts node on APP/server.mjs; stop kills it.
+# If T/fail-restart exists, the next restart stops the service, fails to start it, exits 1 once.
 cat > "$T/systemctl" <<FAKE
 #!/bin/sh
 echo "\$*" >> "$T/calls"
+if [ "\$1" = stop ] || [ "\$1" = restart ]; then
+  [ -f "$T/pid" ] && kill "\$(cat "$T/pid")" 2>/dev/null && sleep 0.3
+  rm -f "$T/pid"
+fi
+if [ "\$1" = restart ] && [ -f "$T/fail-restart" ]; then rm -f "$T/fail-restart"; exit 1; fi
 if [ "\$1" = restart ]; then
   [ -f "$T/pid" ] && kill "\$(cat "$T/pid")" 2>/dev/null && sleep 0.3
-  BROKER_BIND=127.0.0.1 PORT=$PORT nohup node "$APP/server.mjs" >"$T/svc.log" 2>&1 &
+  BROKER_BIND=127.0.0.1 PORT=$PORT nohup node "\${APP_DIR:-$APP}/server.mjs" >"$T/svc.log" 2>&1 &
   echo \$! > "$T/pid"
 fi
 exit 0
@@ -36,7 +42,7 @@ sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/out
 [ -L "$APP/server.mjs" ] || fail "server.mjs is not a symlink after deploy"
 ls "$APP/releases" | grep -qE '^[0-9]{8}T[0-9]{6}Z$' || fail "no stamped release"
 [ -f "$APP/releases/pre-symlink/server.mjs" ] || fail "previous plain file not kept"
-ls "$DATA/snapshots" | grep -q 'pre-deploy' || fail "no pre-deploy DB snapshot"
+ls "$DATA/deploy-backups" | grep -qE '^inbox-[0-9]{8}T[0-9]{6}Z\.db$' || fail "no pre-deploy DB backup"
 grep -q '^restart havenlab-broker$' "$T/calls" || fail "restart was not explicit"
 GOOD=$(readlink "$APP/server.mjs")
 BEFORE=$(rows)
@@ -56,11 +62,37 @@ if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/nocli.mjs" > "$T/out3" 2>&1; then
 grep -q 'nothing swapped' "$T/out3" || fail "snapshot failure message missing"
 [ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "swapped despite snapshot failure"
 
-# 4. Missing BROKER_BIND aborts before anything changes.
+# 4. systemctl restart itself fails (exit 1) after the swap: must roll back, not exit with the new release live.
+sleep 1
+touch "$T/fail-restart"
+if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/out4" 2>&1; then cat "$T/out4"; fail "deploy with failing restart reported success"; fi
+grep -q 'restart failed; rolling back' "$T/out4" || { cat "$T/out4"; fail "restart failure did not trigger rollback"; }
+grep -q 'rolled back to the previous release (healthy)' "$T/out4" || { cat "$T/out4"; fail "no healthy rollback after restart failure"; }
+[ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "symlink not restored after restart failure"
+
+# 5. A release that changes the schema and then fails: rollback must restore the DB as it was.
+sleep 1
+hastable() { node -e 'const m=require("node:sqlite");const d=new (m.DatabaseSync)(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) c FROM sqlite_master WHERE name=?").get("zz_v2").c);d.close()' "$1" 2>/dev/null; }
+{ printf 'if (process.argv[2] !== "inbox") { const { DatabaseSync } = await import("node:sqlite"); const d = new DatabaseSync("%s/inbox.db"); d.exec("CREATE TABLE zz_v2 (x)"); d.close(); process.exit(1); }\n' "$DATA"; cat "$ROOT/dist-server/server.mjs"; } > "$T/migrating.mjs"
+if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/migrating.mjs" > "$T/out5" 2>&1; then cat "$T/out5"; fail "migrating broken deploy reported success"; fi
+grep -q 'DB restored from deploy-backups' "$T/out5" || { cat "$T/out5"; fail "DB was not restored on rollback"; }
+grep -q 'rolled back to the previous release (healthy)' "$T/out5" || { cat "$T/out5"; fail "no healthy rollback after schema change"; }
+[ "$(hastable "$DATA/inbox.db")" = 0 ] || fail "rolled-back DB still has the new schema"
+ls "$DATA"/deploy-backups/rolled-back-*/inbox.db >/dev/null 2>&1 || fail "migrated DB copy not kept"
+[ "$(rows)" = "$BEFORE" ] || fail "DB row count changed after DB restore"
+[ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "symlink not restored after schema change"
+
+# 6. First-ever deploy (no previous server.mjs) that fails: no rollback target, service left stopped.
+APP2="$T/app2"; mkdir -p "$APP2"; printf 'PORT=%s\nBROKER_BIND=127.0.0.1\n' "$PORT" > "$APP2/.env"
+"$T/systemctl" stop havenlab-broker
+if APP_DIR="$APP2" HEALTH_TRIES=2 sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/broken.mjs" > "$T/out6" 2>&1; then fail "first broken deploy reported success"; fi
+grep -q 'first deploy: no previous release' "$T/out6" || { cat "$T/out6"; fail "first-deploy failure message missing"; }
+
+# 7. Missing BROKER_BIND aborts before anything changes.
 sleep 1
 sed -i '/^BROKER_BIND=/d' "$APP/.env"
-if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/out4" 2>&1; then fail "deploy without BROKER_BIND succeeded"; fi
-grep -q 'BROKER_BIND is not set' "$T/out4" || { cat "$T/out4"; fail "missing-bind message"; }
+if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/out7" 2>&1; then fail "deploy without BROKER_BIND succeeded"; fi
+grep -q 'BROKER_BIND is not set' "$T/out7" || { cat "$T/out7"; fail "missing-bind message"; }
 [ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "swapped despite missing bind"
 
-echo "B8 ok: deploy, snapshot, explicit restart, broken-bundle rollback, snapshot-abort, bind preflight"
+echo "B8 ok: deploy, backup, explicit restart, broken-bundle rollback, backup-abort, failing-restart rollback, DB restore, first-deploy, bind preflight"
