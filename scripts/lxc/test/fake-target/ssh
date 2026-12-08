@@ -1,0 +1,22 @@
+#!/bin/sh
+# Fake ssh for the deploy-inbox tests: runs the "remote" command on this machine. No network.
+# FAKE_DIR holds state and logs. Fault injection comes from env vars (see deploy-inbox.Tests.ps1).
+while [ $# -gt 0 ]; do
+  case "$1" in -o|-i|-p) shift 2;; -*) shift;; *) break;; esac
+done
+host="$1"; shift
+cmd="$*"
+echo "ssh $host :: $(printf '%s' "$cmd" | cut -c1-70)" >> "$FAKE_DIR/calls.log"
+[ -n "${FAKE_SSH_DOWN:-}" ] && { echo "fake ssh: connection refused" >&2; exit 255; }
+b64=$(printf '%s' "$cmd" | sed -n 's/^.*echo \([A-Za-z0-9+/=]\{40,\}\) | base64 -d.*$/\1/p')
+if [ -n "$b64" ]; then
+  script=$(printf '%s' "$b64" | base64 -d)
+  echo "script $(printf '%s' "$script" | grep -o '^@@\?[a-z_]*=\|echo "@@[a-z_]*' | head -1)" >> "$FAKE_DIR/calls.log"
+  if [ -n "${FAKE_FAIL_ROLLBACK:-}" ] && printf '%s' "$script" | grep -q prog_restored; then echo "fake ssh: rollback script blocked" >&2; exit 1; fi
+fi
+case "$cmd" in
+  *"tar -xf"*haven-deploy-*)
+    # first extract only: run it for real, then report failure (a half-applied deploy)
+    if [ -n "${FAKE_FAIL_EXTRACT:-}" ] && [ ! -f "$FAKE_DIR/extract-failed" ]; then : > "$FAKE_DIR/extract-failed"; sh -c "$cmd"; echo "fake ssh: extract reported failure" >&2; exit 1; fi;;
+esac
+exec sh -c "$cmd"

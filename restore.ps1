@@ -111,7 +111,8 @@ if ($List) {
     exit 0
 }
 
-if (-not $LxcUser -or -not $LxcHost -or -not $LxcPath) {
+# LxcUser may be empty when LxcHost is a Host entry in ~/.ssh/config.
+if (-not $LxcHost -or -not $LxcPath) {
     Write-Host "Missing LXC connection details." -ForegroundColor Red
     Write-Host "Set LXC_USER / LXC_HOST / LXC_PATH (same as deploy.ps1)." -ForegroundColor Yellow
     exit 1
@@ -146,6 +147,6 @@ if ($WhatIf) {
     exit 0
 }
 
-Write-Host "=== Restoring backup -> ${LxcUser}@${LxcHost}:${LxcPath} ===" -ForegroundColor Cyan
+Write-Host "=== Restoring backup -> $(Get-SshTarget $LxcUser $LxcHost):${LxcPath} ===" -ForegroundColor Cyan
 Invoke-SyncToRemote -LocalDir $backupRoot -RemoteUser $LxcUser -RemoteHost $LxcHost -RemotePath $LxcPath -Delete
 Write-Host "Restore complete. Hard-refresh homepage." -ForegroundColor Green

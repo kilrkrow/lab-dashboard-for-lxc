@@ -8,12 +8,24 @@
 # ssh-tar uses temp .tar files (not pipes) so SSH failures cannot be masked
 # by a successful empty tar extract.
 
+# Temp folder that also exists off Windows (tests run on Linux).
+$script:HavenTemp = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
+
+# "user@host", or just the host when no user is given (a Host entry in ~/.ssh/config supplies it).
+function Get-SshTarget {
+    param([string]$RemoteUser, [string]$RemoteHost)
+    if ($RemoteUser) { return "$RemoteUser@$RemoteHost" }
+    return $RemoteHost
+}
+
 function Test-CommandExists {
     param([string]$Name)
     return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
 }
 
 function Get-SyncBackend {
+    # Explicit override (tests use ssh-tar so a local fake ssh/scp can stand in for the target).
+    if ($env:HAVEN_SYNC_BACKEND -in @('rsync', 'ssh-tar', 'wsl-rsync')) { return $env:HAVEN_SYNC_BACKEND }
     # Prefer native tools. WSL rsync is opt-in only (can hang on some Windows setups).
     if (Test-CommandExists "rsync") { return "rsync" }
     if ((Test-CommandExists "ssh") -and (Test-CommandExists "tar")) { return "ssh-tar" }
@@ -113,7 +125,7 @@ function Write-SshHint {
         [string]$Detail = ""
     )
     Write-Host "" -ForegroundColor Red
-    Write-Host "SSH to ${RemoteUser}@${RemoteHost} failed (publickey / BatchMode)." -ForegroundColor Red
+    Write-Host "SSH to $(Get-SshTarget $RemoteUser $RemoteHost) failed (publickey / BatchMode)." -ForegroundColor Red
     if ($Detail) { Write-Host $Detail.Trim() -ForegroundColor Yellow }
     Write-Host ""
     Write-Host "Password login works for you, but deploy cannot type a password." -ForegroundColor Yellow
@@ -125,7 +137,7 @@ function Write-SshHint {
     Write-Host "    IdentityFile C:\path\to\your_root_key" -ForegroundColor Gray
     Write-Host "    IdentitiesOnly yes" -ForegroundColor Gray
     Write-Host "Prove (no password prompt):" -ForegroundColor Yellow
-    Write-Host "  ssh -o BatchMode=yes -i C:\path\to\your_root_key ${RemoteUser}@${RemoteHost} `"echo ok`"" -ForegroundColor Gray
+    Write-Host "  ssh -o BatchMode=yes -i C:\path\to\your_root_key $(Get-SshTarget $RemoteUser $RemoteHost) `"echo ok`"" -ForegroundColor Gray
     Write-Host "List keys in agent:  ssh-add -l" -ForegroundColor DarkGray
 }
 
@@ -199,7 +211,7 @@ function Test-SshHost {
         [string]$RemoteHost
     )
     $code = Invoke-NativeExit -FilePath "ssh" -ArgumentList (@(Get-SshBaseArgs) + @(
-        "${RemoteUser}@${RemoteHost}",
+        "$(Get-SshTarget $RemoteUser $RemoteHost)",
         "echo ok"
     ))
     if ($code -ne 0) {
@@ -211,7 +223,7 @@ function Test-SshHost {
 function Invoke-SyncToRemote {
     param(
         [Parameter(Mandatory = $true)][string]$LocalDir,
-        [Parameter(Mandatory = $true)][string]$RemoteUser,
+        [string]$RemoteUser,
         [Parameter(Mandatory = $true)][string]$RemoteHost,
         [Parameter(Mandatory = $true)][string]$RemotePath,
         # Means "replace managed dist paths", NOT wipe webroot.
@@ -234,7 +246,7 @@ function Invoke-SyncToRemote {
         throw "Local dist is empty: $LocalDir"
     }
 
-    $target = "${RemoteUser}@${RemoteHost}:${RemotePath}"
+    $target = "$(Get-SshTarget $RemoteUser $RemoteHost):${RemotePath}"
     Write-Host "Sync backend: $backend" -ForegroundColor DarkGray
     Write-Host "Local -> remote: $LocalDir -> $target" -ForegroundColor DarkGray
     Write-Host "Managed paths (only these are replaced): $($managed -join ', ')" -ForegroundColor DarkGray
@@ -250,10 +262,10 @@ function Invoke-SyncToRemote {
             if ($Delete -and -not $DryRun) {
                 $dest = $RemotePath.TrimEnd('/')
                 $prep = Get-RemotePrepRemoveManaged -Dest $dest -Names $managed
-                $err = Join-Path $env:TEMP ("haven-rsync-prep-{0}.err" -f [guid]::NewGuid().ToString("n"))
-                $out = Join-Path $env:TEMP ("haven-rsync-prep-{0}.out" -f [guid]::NewGuid().ToString("n"))
+                $err = Join-Path $script:HavenTemp ("haven-rsync-prep-{0}.err" -f [guid]::NewGuid().ToString("n"))
+                $out = Join-Path $script:HavenTemp ("haven-rsync-prep-{0}.out" -f [guid]::NewGuid().ToString("n"))
                 try {
-                    $code = Invoke-SshCapture -SshArgs (@(Get-SshBaseArgs) + @("${RemoteUser}@${RemoteHost}", $prep)) -StdoutFile $out -StderrFile $err
+                    $code = Invoke-SshCapture -SshArgs (@(Get-SshBaseArgs) + @("$(Get-SshTarget $RemoteUser $RemoteHost)", $prep)) -StdoutFile $out -StderrFile $err
                     if ($code -ne 0) {
                         Write-SshHint -RemoteHost $RemoteHost -RemoteUser $RemoteUser -Detail ((Get-Content -Raw $err -ErrorAction SilentlyContinue))
                         throw "remote managed cleanup failed (exit $code)"
@@ -275,10 +287,10 @@ function Invoke-SyncToRemote {
             if ($Delete -and -not $DryRun) {
                 $dest = $RemotePath.TrimEnd('/')
                 $prep = Get-RemotePrepRemoveManaged -Dest $dest -Names $managed
-                $err = Join-Path $env:TEMP ("haven-wsl-prep-{0}.err" -f [guid]::NewGuid().ToString("n"))
-                $out = Join-Path $env:TEMP ("haven-wsl-prep-{0}.out" -f [guid]::NewGuid().ToString("n"))
+                $err = Join-Path $script:HavenTemp ("haven-wsl-prep-{0}.err" -f [guid]::NewGuid().ToString("n"))
+                $out = Join-Path $script:HavenTemp ("haven-wsl-prep-{0}.out" -f [guid]::NewGuid().ToString("n"))
                 try {
-                    $code = Invoke-SshCapture -SshArgs (@(Get-SshBaseArgs) + @("${RemoteUser}@${RemoteHost}", $prep)) -StdoutFile $out -StderrFile $err
+                    $code = Invoke-SshCapture -SshArgs (@(Get-SshBaseArgs) + @("$(Get-SshTarget $RemoteUser $RemoteHost)", $prep)) -StdoutFile $out -StderrFile $err
                     if ($code -ne 0) {
                         Write-SshHint -RemoteHost $RemoteHost -RemoteUser $RemoteUser -Detail ((Get-Content -Raw $err -ErrorAction SilentlyContinue))
                         throw "remote managed cleanup failed (exit $code)"
@@ -301,7 +313,7 @@ function Invoke-SyncToRemote {
             }
 
             if ($DryRun) {
-                Write-Host "DRY RUN: would stream tar of $LocalDir to ${RemoteUser}@${RemoteHost}:$dest" -ForegroundColor Yellow
+                Write-Host "DRY RUN: would stream tar of $LocalDir to $(Get-SshTarget $RemoteUser $RemoteHost):$dest" -ForegroundColor Yellow
                 if ($Delete) {
                     Write-Host "DRY RUN: would remove/replace ONLY these top-level paths:" -ForegroundColor Yellow
                     foreach ($n in $managed) { Write-Host "  - $dest/$n" -ForegroundColor Yellow }
@@ -320,7 +332,7 @@ function Invoke-SyncToRemote {
             Test-SshHost -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
             $localFull = (Resolve-Path -LiteralPath $LocalDir).Path
-            $tmpTar = Join-Path $env:TEMP ("haven-deploy-{0}.tar" -f [guid]::NewGuid().ToString("n"))
+            $tmpTar = Join-Path $script:HavenTemp ("haven-deploy-{0}.tar" -f [guid]::NewGuid().ToString("n"))
             $remoteTmp = "/tmp/haven-deploy-$([guid]::NewGuid().ToString('n')).tar"
             $base = @(Get-SshBaseArgs)
 
@@ -336,7 +348,7 @@ function Invoke-SyncToRemote {
                 Write-Host "Uploading archive via scp..." -ForegroundColor DarkGray
                 $scpCode = Invoke-NativeExit -FilePath "scp" -ArgumentList ($base + @(
                     $tmpTar,
-                    "${RemoteUser}@${RemoteHost}:$remoteTmp"
+                    "$(Get-SshTarget $RemoteUser $RemoteHost):$remoteTmp"
                 ))
                 if ($scpCode -ne 0) {
                     Write-SshHint -RemoteHost $RemoteHost -RemoteUser $RemoteUser -Detail "scp exit $scpCode"
@@ -345,7 +357,7 @@ function Invoke-SyncToRemote {
 
                 Write-Host "Verifying remote archive..." -ForegroundColor DarkGray
                 $verifyCode = Invoke-NativeExit -FilePath "ssh" -ArgumentList ($base + @(
-                    "${RemoteUser}@${RemoteHost}",
+                    "$(Get-SshTarget $RemoteUser $RemoteHost)",
                     "test -s '$remoteTmp' && ls -la '$remoteTmp'"
                 ))
                 if ($verifyCode -ne 0) {
@@ -363,7 +375,7 @@ function Invoke-SyncToRemote {
 
                 Write-Host "Extracting on remote..." -ForegroundColor DarkGray
                 $sshCode = Invoke-NativeExit -FilePath "ssh" -ArgumentList ($base + @(
-                    "${RemoteUser}@${RemoteHost}",
+                    "$(Get-SshTarget $RemoteUser $RemoteHost)",
                     $remoteCmd
                 ))
                 if ($sshCode -ne 0) {
@@ -380,7 +392,7 @@ function Invoke-SyncToRemote {
 function Invoke-SyncFromRemote {
     param(
         [Parameter(Mandatory = $true)][string]$LocalDir,
-        [Parameter(Mandatory = $true)][string]$RemoteUser,
+        [string]$RemoteUser,
         [Parameter(Mandatory = $true)][string]$RemoteHost,
         [Parameter(Mandatory = $true)][string]$RemotePath,
         [switch]$Delete,
@@ -393,7 +405,7 @@ function Invoke-SyncFromRemote {
         throw "No sync tool found. Install OpenSSH client (ssh/tar) or rsync, or enable WSL with rsync."
     }
 
-    $source = "${RemoteUser}@${RemoteHost}:${RemotePath}"
+    $source = "$(Get-SshTarget $RemoteUser $RemoteHost):${RemotePath}"
     Write-Host "Sync backend: $backend" -ForegroundColor DarkGray
     Write-Host "Remote -> local: $source -> $LocalDir" -ForegroundColor DarkGray
 
@@ -403,7 +415,7 @@ function Invoke-SyncFromRemote {
             if ($DryRun) { $args += "-n" }
             if ($Delete) { $args += "--delete" }
             $remote = ($RemotePath.TrimEnd('/') + "/")
-            $src = "${RemoteUser}@${RemoteHost}:$remote"
+            $src = "$(Get-SshTarget $RemoteUser $RemoteHost):$remote"
             $local = ($LocalDir.TrimEnd('\', '/') + "/")
             & rsync @args $src $local
             if ($LASTEXITCODE -ne 0) { throw "rsync backup failed (exit $LASTEXITCODE)" }
@@ -411,7 +423,7 @@ function Invoke-SyncFromRemote {
         "wsl-rsync" {
             $wslLocal = (ConvertTo-WslPath $LocalDir).TrimEnd('/') + "/"
             $remote = ($RemotePath.TrimEnd('/') + "/")
-            $src = "${RemoteUser}@${RemoteHost}:$remote"
+            $src = "$(Get-SshTarget $RemoteUser $RemoteHost):$remote"
             $args = @("bash", "-lc", "rsync -avz $(if ($DryRun) { '-n ' })$(if ($Delete) { '--delete ' })`"$src`" `"$wslLocal`"")
             & wsl @args
             if ($LASTEXITCODE -ne 0) { throw "wsl rsync backup failed (exit $LASTEXITCODE)" }
@@ -419,7 +431,7 @@ function Invoke-SyncFromRemote {
         "ssh-tar" {
             $srcPath = $RemotePath.TrimEnd('/')
             if ($DryRun) {
-                Write-Host "DRY RUN: would download tar from ${RemoteUser}@${RemoteHost}:$srcPath to $LocalDir" -ForegroundColor Yellow
+                Write-Host "DRY RUN: would download tar from $(Get-SshTarget $RemoteUser $RemoteHost):$srcPath to $LocalDir" -ForegroundColor Yellow
                 Test-SshHost -RemoteUser $RemoteUser -RemoteHost $RemoteHost
                 Write-Host "DRY RUN: SSH preflight OK" -ForegroundColor Green
                 return
@@ -432,16 +444,16 @@ function Invoke-SyncFromRemote {
             }
 
             $localFull = (Resolve-Path -LiteralPath $LocalDir).Path
-            $tmpTar = Join-Path $env:TEMP ("haven-backup-{0}.tar" -f [guid]::NewGuid().ToString("n"))
-            $errFile = Join-Path $env:TEMP ("haven-backup-{0}.err" -f [guid]::NewGuid().ToString("n"))
-            $outNull = Join-Path $env:TEMP ("haven-backup-{0}.out" -f [guid]::NewGuid().ToString("n"))
+            $tmpTar = Join-Path $script:HavenTemp ("haven-backup-{0}.tar" -f [guid]::NewGuid().ToString("n"))
+            $errFile = Join-Path $script:HavenTemp ("haven-backup-{0}.err" -f [guid]::NewGuid().ToString("n"))
+            $outNull = Join-Path $script:HavenTemp ("haven-backup-{0}.out" -f [guid]::NewGuid().ToString("n"))
 
             try {
                 $base = @(Get-SshBaseArgs)
                 # Prefer scp of a remote-created tar (clearer than binary ssh redirects on Windows)
                 $remoteTmp = "/tmp/haven-backup-$([guid]::NewGuid().ToString('n')).tar"
                 $packCode = Invoke-NativeExit -FilePath "ssh" -ArgumentList ($base + @(
-                    "${RemoteUser}@${RemoteHost}",
+                    "$(Get-SshTarget $RemoteUser $RemoteHost)",
                     "set -e; tar -C '$srcPath' -cf '$remoteTmp' .; test -s '$remoteTmp'; ls -la '$remoteTmp'"
                 ))
                 if ($packCode -ne 0) {
@@ -449,7 +461,7 @@ function Invoke-SyncFromRemote {
                 }
 
                 $scpCode = Invoke-NativeExit -FilePath "scp" -ArgumentList ($base + @(
-                    "${RemoteUser}@${RemoteHost}:$remoteTmp",
+                    "$(Get-SshTarget $RemoteUser $RemoteHost):$remoteTmp",
                     $tmpTar
                 ))
                 if ($scpCode -ne 0) {
@@ -458,7 +470,7 @@ function Invoke-SyncFromRemote {
 
                 # best-effort remote cleanup
                 [void](Invoke-NativeExit -FilePath "ssh" -ArgumentList ($base + @(
-                    "${RemoteUser}@${RemoteHost}",
+                    "$(Get-SshTarget $RemoteUser $RemoteHost)",
                     "rm -f '$remoteTmp'"
                 )))
 

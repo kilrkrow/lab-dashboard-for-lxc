@@ -1,0 +1,9 @@
+#!/bin/sh
+echo "pct $*" >> "$FAKE_DIR/calls.log"
+[ -n "${FAKE_PCT_FAIL:-}" ] && { echo "fake pct: failed" >&2; exit 1; }
+case "$1" in
+  snapshot) echo "$3" >> "$FAKE_DIR/snaps";;
+  listsnapshot) [ -f "$FAKE_DIR/snaps" ] && cat "$FAKE_DIR/snaps"; echo current;;
+  rollback) :;;
+esac
+exit 0

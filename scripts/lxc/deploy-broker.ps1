@@ -36,7 +36,7 @@ if (Test-Path -LiteralPath $envFile) {
         }
     }
 }
-if (-not $LxcUser -or -not $LxcHost) { throw 'Set LXC_USER and LXC_HOST (deploy.env or environment).' }
+if (-not $LxcHost) { throw 'Set LXC_HOST (deploy.env or environment); LXC_USER is optional when it is a Host entry in ~/.ssh/config.' }
 
 if (-not $SkipBuild) {
     Push-Location $root
@@ -52,9 +52,9 @@ if (-not (Test-Path -LiteralPath $bundle)) { throw "missing $bundle" }
 # RemoteDir is interpolated into a remote shell command: allow plain absolute paths only.
 if ($RemoteDir -notmatch '^/[A-Za-z0-9._/-]+$') { throw "RemoteDir must be an absolute path of letters, digits, . _ - / only" }
 
-$sshArgs = @()
+$sshArgs = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15')
 if ($SshKey) { $sshArgs += @('-i', $SshKey) }
-$target = "$LxcUser@$LxcHost"
+$target = if ($LxcUser) { "$LxcUser@$LxcHost" } else { $LxcHost }
 $stage = '/tmp/havenlab-deploy-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
 $remote = "mkdir -p '$stage' && APP_DIR='$RemoteDir' sh '$stage/deploy-broker.sh' '$stage/server.mjs'; rc=`$?; rm -rf '$stage'; exit `$rc"
 

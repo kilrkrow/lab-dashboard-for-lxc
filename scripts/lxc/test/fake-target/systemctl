@@ -1,0 +1,19 @@
+#!/bin/sh
+# Fake systemctl: one fake service whose process lives in FAKE_DIR.
+echo "systemctl $*" >> "$FAKE_DIR/calls.log"
+pidf="$FAKE_DIR/svc.pid"
+alive() { [ -f "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null; }
+stop() { alive && kill "$(cat "$pidf")" 2>/dev/null && sleep 0.3; rm -f "$pidf"; }
+start() {
+  ( set -a; . "$FAKE_APP/.env"; set +a; nohup node "$FAKE_APP/server.mjs" >>"$FAKE_DIR/svc.log" 2>&1 & echo $! > "$pidf" )
+}
+case "$1" in
+  stop) stop;;
+  restart|start)
+    if [ "$1" = restart ] && [ -f "$FAKE_DIR/fail-restart-once" ]; then rm -f "$FAKE_DIR/fail-restart-once"; stop; exit 1; fi
+    stop; start;;
+  reload) :;;
+  is-active) if alive; then echo active; exit 0; else echo inactive; exit 3; fi;;
+  show) echo "User=";;
+esac
+exit 0

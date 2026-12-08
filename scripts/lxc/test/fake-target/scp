@@ -1,0 +1,15 @@
+#!/bin/sh
+# Fake scp: copies between local paths; "host:" prefixes are stripped. Last argument is the destination.
+while [ $# -gt 0 ]; do
+  case "$1" in -o|-i|-P) shift 2;; -*) shift;; *) break;; esac
+done
+strip() { case "$1" in /*) printf '%s' "$1";; *:*) printf '%s' "${1#*:}";; *) printf '%s' "$1";; esac; }
+[ -n "${FAKE_SSH_DOWN:-}" ] && exit 255
+n=$#; i=0; dst=""; srcs=""
+for a in "$@"; do
+  i=$((i+1)); p=$(strip "$a")
+  if [ "$i" -eq "$n" ]; then dst="$p"; else srcs="$srcs $p"; fi
+done
+echo "scp$(for s in $srcs; do printf ' %s' "$(basename "$s")"; done) -> $dst" >> "$FAKE_DIR/calls.log"
+# shellcheck disable=SC2086
+exec cp -f $srcs "$dst"

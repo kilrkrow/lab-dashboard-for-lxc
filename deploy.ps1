@@ -20,7 +20,9 @@ param(
     [string]$LxcHost = $env:LXC_HOST,
     [string]$LxcPath = $env:LXC_PATH,
     [switch]$WhatIf,
-    [switch]$SkipBackup
+    [switch]$SkipBackup,
+    # The caller (deploy-inbox.ps1) already ran the check; skip the second run.
+    [switch]$SkipCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,7 +48,8 @@ function Get-UniqueBackupDir {
     return @{ Stamp = $stamp; Dir = $dir }
 }
 
-if (-not $LxcUser -or -not $LxcHost -or -not $LxcPath) {
+# LxcUser may be empty when LxcHost is a Host entry in ~/.ssh/config.
+if (-not $LxcHost -or -not $LxcPath) {
     Write-Host "Missing LXC connection details." -ForegroundColor Red
     Write-Host "Set environment variables or pass parameters:" -ForegroundColor Yellow
     Write-Host "  `$env:LXC_USER = 'www-data'" -ForegroundColor Gray
@@ -55,11 +58,16 @@ if (-not $LxcUser -or -not $LxcHost -or -not $LxcPath) {
     exit 1
 }
 
-Write-Host "=== Verify gate (npm run check) ===" -ForegroundColor Cyan
-npm run check
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Check failed - not deploying." -ForegroundColor Red
-    exit 1
+if ($SkipCheck) {
+    Write-Host "=== Verify gate skipped (-SkipCheck; caller already ran it) ===" -ForegroundColor Yellow
+}
+else {
+    Write-Host "=== Verify gate (npm run check) ===" -ForegroundColor Cyan
+    npm run check
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Check failed - not deploying." -ForegroundColor Red
+        exit 1
+    }
 }
 
 $distPath = Join-Path $PSScriptRoot "dist"
@@ -110,7 +118,7 @@ if (-not $SkipBackup) {
     @(
         "stamp=$stamp"
         "backed_up_at=$((Get-Date).ToString('o'))"
-        "source=${LxcUser}@${LxcHost}:${LxcPath}"
+        "source=$(Get-SshTarget $LxcUser $LxcHost):${LxcPath}"
         "local=$backupDir"
         "git_head=$gitHead"
         "git_branch=$gitBranch"
@@ -134,7 +142,7 @@ else {
 
 Write-Host ""
 Write-Host "=== Deploying to LXC ===" -ForegroundColor Cyan
-Write-Host "Target: ${LxcUser}@${LxcHost}:${LxcPath}"
+Write-Host "Target: $(Get-SshTarget $LxcUser $LxcHost):${LxcPath}"
 Invoke-SyncToRemote -LocalDir $distPath -RemoteUser $LxcUser -RemoteHost $LxcHost -RemotePath $LxcPath -Delete
 
 Write-Host ""

@@ -1,0 +1,314 @@
+# Pester tests for scripts/lxc/deploy-inbox.ps1 against a LOCAL FAKE TARGET only.
+# The "container" is a temp folder: fake ssh/scp/systemctl/nginx/pct shims run its commands on this
+# machine, a tiny node server stands in for nginx, and no network or real host is ever contacted.
+# Needs: pwsh, git, node >= 22.16, sh, tar. Linux/macOS only (skipped on Windows).
+#
+#   pwsh -NoProfile -Command "Invoke-Pester scripts/lxc/test/deploy-inbox.Tests.ps1 -Output Detailed"
+#
+# Before running: npm run build && npm run broker:bundle   (the fixture reuses dist/ and dist-server/).
+
+BeforeDiscovery {
+    $script:CanRun = (-not $IsWindows) -and [bool](Get-Command sh -ErrorAction SilentlyContinue) -and [bool](Get-Command git -ErrorAction SilentlyContinue) -and [bool](Get-Command node -ErrorAction SilentlyContinue)
+}
+
+BeforeAll {
+    $script:Src = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+    $script:Shims = Join-Path $PSScriptRoot 'fake-target'
+    foreach ($f in 'dist/index.html', 'dist-server/server.mjs') {
+        if (-not (Test-Path (Join-Path $script:Src $f))) { throw "missing ${f}: run 'npm run build && npm run broker:bundle' first" }
+    }
+    $script:Version = (Get-Content -Raw (Join-Path $script:Src 'package.json') | ConvertFrom-Json).version
+    $script:Saved = @{}
+    $script:Procs = @()
+
+    function Get-FreePort { (node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})') }
+
+    function Set-TestEnv([hashtable]$h) {
+        foreach ($k in $h.Keys) {
+            if (-not $script:Saved.ContainsKey($k)) { $script:Saved[$k] = [Environment]::GetEnvironmentVariable($k) }
+            [Environment]::SetEnvironmentVariable($k, $h[$k])
+        }
+    }
+
+    function New-Fixture {
+        $t = Join-Path ([IO.Path]::GetTempPath()) ("dinbox-" + [guid]::NewGuid().ToString('n').Substring(0, 8))
+        $fx = [pscustomobject]@{
+            T = $t; Repo = "$t/repo"; Origin = "$t/origin.git"; Fake = "$t/fake"
+            Www = "$t/remote/www"; App = "$t/remote/app"; Data = "$t/remote/data"; Bk = "$t/remote/bk"; Logs = "$t/logs"
+            Key = "$t/key-file"; Web = (Get-FreePort); Broker = (Get-FreePort); Canary = 'canary-' + [guid]::NewGuid().ToString('n').Substring(0, 12)
+        }
+        foreach ($d in $fx.Repo, $fx.Fake, $fx.Www, "$($fx.Www)/assets", $fx.App, $fx.Data, $fx.Bk, $fx.Logs, "$($fx.Repo)/scripts/lxc") { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        # repo fixture: the real deploy scripts + prebuilt artifacts, a trivial npm "check", a local bare origin
+        foreach ($f in 'deploy.ps1', 'restore.ps1', 'RemoteSync.ps1', 'scripts/lxc/deploy-inbox.ps1', 'scripts/lxc/deploy-broker.ps1', 'scripts/lxc/deploy-broker.sh') {
+            Copy-Item (Join-Path $script:Src $f) (Join-Path $fx.Repo $f)
+        }
+        Copy-Item (Join-Path $script:Src 'dist') "$($fx.Repo)/dist" -Recurse
+        New-Item -ItemType Directory "$($fx.Repo)/dist-server" | Out-Null
+        Copy-Item (Join-Path $script:Src 'dist-server/server.mjs') "$($fx.Repo)/dist-server/server.mjs"
+        $pkg = '{"name":"fx","version":"' + $script:Version + '","scripts":{"check":"node -e \"process.exit(process.env.FX_FAIL_CHECK?1:0)\"","broker:bundle":"node -e 0"}}'
+        Set-Content "$($fx.Repo)/package.json" $pkg
+        Set-Content "$($fx.Repo)/.gitignore" "dist`ndist-server`nbackups`ndeploy.env`nnode_modules"
+        git init -q -b main $fx.Repo; git init -q --bare $fx.Origin
+        git -C $fx.Repo config user.email t@example.invalid; git -C $fx.Repo config user.name t
+        git -C $fx.Repo add -A; git -C $fx.Repo commit -q -m fixture
+        git -C $fx.Repo remote add origin $fx.Origin; git -C $fx.Repo push -q origin main 2>$null
+        # fake container: previous release (0.1.0), its dashboard, a config the deploy must keep, a seeded DB
+        Copy-Item "$script:Shims/old-server.mjs" "$($fx.App)/server.mjs"
+        Set-Content "$($fx.App)/.env" ("PORT=$($fx.Broker)`nBROKER_BIND=127.0.0.1`nINBOX_DATA_DIR=$($fx.Data)`nINBOX_ALLOWED_ORIGINS=https://$($fx.Canary).example`nSECRET_CANARY=$($fx.Canary)`n")
+        Set-Content "$($fx.Www)/index.html" '<html><body><div id="root"></div><script type="module" src="/assets/index-old.js"></script></body></html>'
+        Set-Content "$($fx.Www)/assets/index-old.js" 'title="Haven Lab dashboard v0.1.0"'
+        Set-Content "$($fx.Www)/config.json" '{"keep":"me"}'
+        Set-Content $fx.Key "KEYFILE-$($fx.Canary)"
+        Set-TestEnv @{
+            PATH = "$script:Shims$([IO.Path]::PathSeparator)$($script:Saved['PATH'] ?? $env:PATH)"; FAKE_DIR = $fx.Fake; FAKE_APP = $fx.App; FAKE_WWW = $fx.Www
+            BROKER_PORT = "$($fx.Broker)"; FRONT_PORT = "$($fx.Web)"; HAVEN_SYNC_BACKEND = 'ssh-tar'; HEALTH_TRIES = '6'
+            LXC_USER = $null; LXC_HOST = $null; LXC_PATH = $null; LXC_SSH_KEY = $null; DEPLOY_PVE_HOST = $null; DEPLOY_CTID = $null
+            FAKE_SSH_DOWN = $null; FAKE_FAIL_ROLLBACK = $null; FAKE_FAIL_EXTRACT = $null; FAKE_NGINX_BAD = $null; FAKE_PCT_FAIL = $null; FX_FAIL_CHECK = $null
+        }
+        $env:INBOX_DATA_DIR = $fx.Data
+        $null = node "$($fx.App)/../../repo/dist-server/server.mjs" inbox register-agent planbot
+        $env:INBOX_DATA_DIR = $null
+        $script:Procs += Start-Process node -ArgumentList "$script:Shims/front.mjs" -PassThru -RedirectStandardOutput "$($fx.T)/front.out" -RedirectStandardError "$($fx.T)/front.err"
+        & "$script:Shims/systemctl" restart havenlab-broker
+        for ($i = 0; $i -lt 30; $i++) { try { if ((Invoke-WebRequest "http://127.0.0.1:$($fx.Web)/api/health" -UseBasicParsing).StatusCode -eq 200) { break } } catch { Start-Sleep -Milliseconds 200 } }
+        Set-Content "$($fx.Fake)/calls.log" ''
+        return $fx
+    }
+
+    function Remove-Fixture($fx) {
+        & "$script:Shims/systemctl" stop havenlab-broker
+        foreach ($p in $script:Procs) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { } }
+        $script:Procs = @()
+        foreach ($k in @($script:Saved.Keys)) { [Environment]::SetEnvironmentVariable($k, $script:Saved[$k]) }
+        $script:Saved = @{}
+        Remove-Item -Recurse -Force $fx.T -ErrorAction SilentlyContinue
+    }
+
+    # Everything on the fake container that a deploy could change, as one string.
+    function Get-State($fx) {
+        $files = Get-ChildItem "$($fx.T)/remote" -Recurse -File | Where-Object { $_.FullName -notmatch '/(deploy-backups|bk)/' } | Sort-Object FullName |
+            ForEach-Object { '{0} {1}' -f $_.FullName.Substring($fx.T.Length), (Get-FileHash $_.FullName).Hash }
+        $link = (Get-Item "$($fx.App)/server.mjs").LinkTarget
+        return (($files -join "`n") + "`nlink=$link")
+    }
+
+    function Invoke-Deploy($fx, [string[]]$More = @()) {
+        $a = @('-LxcHost', 'fake-lxc', '-LxcPath', $fx.Www, '-RemoteDir', $fx.App, '-RemoteBackupDir', $fx.Bk, '-LogDir', $fx.Logs, '-WebPort', $fx.Web, '-SshKey', $fx.Key)
+        $out = & pwsh -NoProfile -File "$($fx.Repo)/scripts/lxc/deploy-inbox.ps1" @a @More 2>&1 | ForEach-Object { "$_" }
+        $log = Get-ChildItem $fx.Logs -Filter 'homelab-inbox-deploy-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
+        $code = $LASTEXITCODE
+        if ($env:DINBOX_DEBUG) { Get-ChildItem $fx.Logs -Filter 'homelab-inbox-deploy-*.log' | ForEach-Object { Write-Host (Get-Content -Raw $_.FullName) } }
+        return [pscustomobject]@{
+            Code = $code; Lines = @($out); Text = ($out -join "`n")
+            Last = (@($out | Where-Object { $_.Trim() }) | Select-Object -Last 1)
+            Log = $(if ($log) { Get-Content -Raw $log.FullName } else { '' }); LogFile = $log
+        }
+    }
+
+    function Set-WrongChip($fx) {
+        foreach ($f in Get-ChildItem "$($fx.Repo)/dist/assets" -Filter '*.js') {
+            [IO.File]::WriteAllText($f.FullName, ([IO.File]::ReadAllText($f.FullName) -replace "dashboard v$([regex]::Escape($script:Version))", 'dashboard v0.0.9'))
+        }
+    }
+    function Get-Serving($fx) {
+        $h = (Invoke-RestMethod "http://127.0.0.1:$($fx.Web)/api/health").version
+        $idx = (Invoke-WebRequest "http://127.0.0.1:$($fx.Web)/" -UseBasicParsing).Content
+        $js = [regex]::Match($idx, 'src="(/assets/[^"]+\.js)"').Groups[1].Value
+        $chip = [regex]::Match((Invoke-WebRequest "http://127.0.0.1:$($fx.Web)$js" -UseBasicParsing).Content, 'Haven Lab dashboard v([0-9A-Za-z.+-]+)').Groups[1].Value
+        return "$h|$chip"
+    }
+    function Get-AgentCount($fx) {
+        $env:INBOX_DATA_DIR = $fx.Data
+        $j = node "$($fx.Repo)/dist-server/server.mjs" inbox status | ConvertFrom-Json
+        $env:INBOX_DATA_DIR = $null
+        return $j.counts.agents
+    }
+    function Assert-NoSecrets($fx, $r) {
+        $r.Text | Should -Not -Match $fx.Canary
+        $r.Log | Should -Not -Match $fx.Canary
+        $r.Text | Should -Not -Match 'KEYFILE'
+        $r.Log | Should -Not -Match 'KEYFILE'
+    }
+}
+
+Describe 'deploy-inbox.ps1 against the local fake target' -Skip:(-not $script:CanRun) {
+    BeforeEach { $script:fx = New-Fixture; $script:before = Get-State $script:fx }
+    AfterEach { Remove-Fixture $script:fx }
+
+    Context 'pass path' {
+        It 'deploys broker + site, passes every check, prints exactly one PASS line' {
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Be "PASS inbox $script:Version"
+            $r.Code | Should -Be 0
+            ($r.Lines | Where-Object { $_ -match '^(PASS|FAIL) ' }).Count | Should -Be 1
+            Get-Serving $fx | Should -Be "$script:Version|$script:Version"
+            (Get-Item "$($fx.App)/server.mjs").LinkTarget | Should -Match '/releases/'
+            Test-Path "$($fx.App)/.env.pre-inbox" | Should -BeTrue
+            Test-Path "$($fx.Www)/config.json" | Should -BeTrue       # existing dashboard content survives
+            (Get-Content -Raw "$($fx.App)/.env") | Should -Match 'SECRET_CANARY'  # .env itself untouched
+            Get-ChildItem $fx.Bk -Filter 'tree-*.tgz' | Should -Not -BeNullOrEmpty  # tar backup (no Proxmox configured)
+            (& tar -tzf (Get-ChildItem $fx.Bk -Filter 'tree-*.tgz')[0].FullName) -join "`n" | Should -Not -Match '(^|/)\.env'
+            Get-ChildItem $fx.Bk -Filter 'inbox-*.db' | Should -Not -BeNullOrEmpty
+            [int](Get-Item "$($fx.Data)/inbox.db").UnixFileMode | Should -Be 384   # 0600
+            Assert-NoSecrets $fx $r
+            $r.LogFile.FullName | Should -Match 'homelab-inbox-deploy-\d{8}-\d{6}\.log$'
+        }
+        It 'second run on the same version is a no-op PASS; -Force is a clean redeploy' {
+            (Invoke-Deploy $fx).Last | Should -Be "PASS inbox $script:Version"
+            $state = Get-State $fx
+            $calls = (Get-Content "$($fx.Fake)/calls.log").Count
+            $r2 = Invoke-Deploy $fx
+            $r2.Last | Should -Be "PASS inbox $script:Version"
+            $r2.Text | Should -Match 'nothing to do'
+            Get-State $fx | Should -Be $state
+            (Get-Content "$($fx.Fake)/calls.log" | Select-Object -Skip $calls) -join "`n" | Should -Not -Match 'scp '
+            Start-Sleep -Seconds 1
+            $r3 = Invoke-Deploy $fx @('-Force')
+            $r3.Last | Should -Be "PASS inbox $script:Version"
+            Get-Serving $fx | Should -Be "$script:Version|$script:Version"
+        }
+        It 'uses a Proxmox snapshot when a host and container id are configured' {
+            $r = Invoke-Deploy $fx @('-PveHost', 'fake-pve', '-Ctid', '900')
+            $r.Last | Should -Be "PASS inbox $script:Version"
+            (Get-Content "$($fx.Fake)/snaps") -join ' ' | Should -Match 'pre-inbox-\d{14}'
+            Get-ChildItem $fx.Bk -Filter 'tree-*.tgz' | Should -BeNullOrEmpty
+            Get-ChildItem $fx.Bk -Filter 'inbox-*.db' | Should -Not -BeNullOrEmpty   # raw DB copy is still taken
+        }
+        It 'falls back to the tar backup when the snapshot fails' {
+            $env:FAKE_PCT_FAIL = '1'
+            $r = Invoke-Deploy $fx @('-PveHost', 'fake-pve', '-Ctid', '900')
+            $r.Last | Should -Be "PASS inbox $script:Version"
+            $r.Text | Should -Match 'falling back to the tar'
+            Get-ChildItem $fx.Bk -Filter 'tree-*.tgz' | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    Context '-DryRun' {
+        It 'prints every step and changes nothing' {
+            $r = Invoke-Deploy $fx @('-DryRun')
+            $r.Code | Should -Be 0
+            $r.Last | Should -Match "^PASS inbox $([regex]::Escape($script:Version)) \(dry run"
+            foreach ($s in '1/5', '2/5 BACKUP', '3/5 BROKER', '4/5 STATIC', '5/5 CHECKS') { $r.Text | Should -Match ([regex]::Escape($s)) }
+            Get-State $fx | Should -Be $before
+            Get-Serving $fx | Should -Be '0.1.0|0.1.0'
+            $c = (Get-Content -Raw "$($fx.Fake)/calls.log")
+            $c | Should -Not -Match 'scp '
+            $c | Should -Not -Match 'pct snapshot'
+            Test-Path "$($fx.App)/.env.pre-inbox" | Should -BeFalse
+            Assert-NoSecrets $fx $r
+        }
+    }
+
+    Context 'forced failures: preflight (nothing may change)' {
+        It 'dirty checkout' {
+            Add-Content "$($fx.Repo)/package.json" ' '
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL preflight: .*uncommitted.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+        It 'main is behind/ahead of origin' {
+            Set-Content "$($fx.Repo)/x.txt" 'x'; git -C $fx.Repo add -A; git -C $fx.Repo commit -q -m local
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL preflight: .*origin.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+        It 'build/tests fail' {
+            $env:FX_FAIL_CHECK = '1'
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL preflight: npm run check failed.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+        It 'a required .env name is missing (value never printed)' {
+            (Get-Content "$($fx.App)/.env") | Where-Object { $_ -notmatch '^INBOX_ALLOWED_ORIGINS' } | Set-Content "$($fx.App)/.env"
+            $b = Get-State $fx
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL preflight: missing in the container \.env: INBOX_ALLOWED_ORIGINS.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $b
+            Assert-NoSecrets $fx $r
+        }
+        It 'not enough free disk on the container' {
+            $r = Invoke-Deploy $fx @('-MinRemoteFreeMB', '999999999')
+            $r.Last | Should -Match '^FAIL preflight: container free disk .* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+        It 'ssh is unreachable' {
+            $env:FAKE_SSH_DOWN = '1'
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL preflight: ssh login failed .* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+        It 'nginx -t already fails' {
+            $env:FAKE_NGINX_BAD = '1'
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL preflight: nginx -t fails .* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+    }
+
+    Context 'forced failures after the first change (must roll back and re-check)' {
+        It 'backup stage fails (database backup cannot be taken): live program, DB, env and site untouched' {
+            $bad = "$($fx.Repo)/dist-server/server.mjs"
+            [IO.File]::WriteAllText($bad, 'if (process.argv[3] === "backup-raw") { console.error("boom"); process.exit(1); }' + "`n" + [IO.File]::ReadAllText($bad))
+            $envBefore = Get-Content -Raw "$($fx.App)/.env"
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL backup: remote backup failed.* \(rolled back: no\)$'
+            $r.Text | Should -Match 'nothing had been changed'
+            Get-Serving $fx | Should -Be '0.1.0|0.1.0'
+            Get-Content -Raw "$($fx.App)/.env" | Should -Be $envBefore
+            (Get-Item "$($fx.App)/server.mjs").LinkTarget | Should -BeNullOrEmpty
+            Test-Path "$($fx.App)/releases" | Should -BeFalse
+            Get-Content -Raw "$($fx.Fake)/calls.log" | Should -Not -Match 'systemctl (stop|restart)'
+            Assert-NoSecrets $fx $r
+        }
+        It 'broker stage fails (new release dies at start and changed the schema)' {
+            $bad = "$($fx.Repo)/dist-server/server.mjs"
+            $orig = Get-Content -Raw $bad
+            $inj = 'if (process.argv[2] !== "inbox") { const { DatabaseSync } = await import("node:sqlite"); const d = new DatabaseSync(process.env.INBOX_DATA_DIR + "/inbox.db"); d.exec("CREATE TABLE zz_v2 (x)"); d.close(); process.exit(1); }' + "`n"
+            [IO.File]::WriteAllText($bad, $inj + $orig)
+            $agents = Get-AgentCount $fx
+            $envBefore = Get-Content -Raw "$($fx.App)/.env"
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL broker: .* \(rolled back: yes\)$'
+            Get-Serving $fx | Should -Be '0.1.0|0.1.0'
+            Get-Content -Raw "$($fx.App)/.env" | Should -Be $envBefore
+            $env:INBOX_DATA_DIR = $fx.Data
+            $t = node -e 'const m=require("node:sqlite");const d=new m.DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) c FROM sqlite_master WHERE name=?").get("zz_v2").c)' "$($fx.Data)/inbox.db"
+            $env:INBOX_DATA_DIR = $null
+            "$t" | Should -Be '0'
+            "$(Get-AgentCount $fx)" | Should -Be "$agents"
+            (& "$script:Shims/systemctl" is-active havenlab-broker) | Should -Be 'active'
+            Assert-NoSecrets $fx $r
+        }
+        It 'broker stage fails because systemctl restart itself fails' {
+            Set-Content "$($fx.Fake)/fail-restart-once" 'x'
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL broker: .* \(rolled back: yes\)$'
+            Get-Serving $fx | Should -Be '0.1.0|0.1.0'
+        }
+        It 'static stage fails part-way: broker, DB, env and site all go back' {
+            $env:FAKE_FAIL_EXTRACT = '1'
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL static: .* \(rolled back: yes\)$'
+            Get-Serving $fx | Should -Be '0.1.0|0.1.0'
+            Test-Path "$($fx.Www)/config.json" | Should -BeTrue
+            (Get-Content -Raw "$($fx.Www)/assets/index-old.js") | Should -Match 'v0\.1\.0'
+            (Get-Item "$($fx.App)/server.mjs").LinkTarget | Should -Match 'pre-symlink'
+            (Get-Content -Raw "$($fx.App)/.env") | Should -Match 'SECRET_CANARY'
+            $r.Text | Should -Match 're-check OK'
+            Assert-NoSecrets $fx $r
+        }
+        It 'checks fail (site reports the wrong version): everything goes back' {
+            Set-WrongChip $fx
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL checks: version chip is v0\.0\.9.* \(rolled back: yes\)$'
+            Get-Serving $fx | Should -Be '0.1.0|0.1.0'
+            (Get-Item "$($fx.App)/server.mjs").LinkTarget | Should -Match 'pre-symlink'
+        }
+        It 'reports rolled back: no when the rollback itself cannot run' {
+            Set-WrongChip $fx
+            $env:FAKE_FAIL_ROLLBACK = '1'
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL checks: .* \(rolled back: no\)$'
+        }
+    }
+}

@@ -1,4 +1,28 @@
-# Inbox S1 + S2: manual deploy (fallback)
+# Inbox S1 + S2: deploy
+
+## One command (use this first)
+
+From a clean checkout of `main` that matches `origin/main`, in Windows PowerShell:
+
+```powershell
+$env:LXC_HOST = '<ssh-config-host-name>'   # or a plain address plus $env:LXC_USER
+$env:LXC_PATH = '<static-web-root>'
+# optional: $env:LXC_SSH_KEY (key file path, only passed to ssh -i), $env:BROKER_REMOTE_DIR
+# optional Proxmox snapshot: $env:DEPLOY_PVE_HOST = '<ssh-name-of-proxmox-host>'; $env:DEPLOY_CTID = '<CTID>'
+.\scripts\lxc\deploy-inbox.ps1 -DryRun   # reads only, prints every step
+.\scripts\lxc\deploy-inbox.ps1           # the deploy
+```
+
+Before the first run the container's `/opt/havenlab-broker/.env` must already contain the names
+`INBOX_DATA_DIR`, `BROKER_BIND` and `INBOX_ALLOWED_ORIGINS` (only the names are checked, values are
+never printed). The script checks, backs up, deploys broker then site, verifies, and rolls back
+by itself on any failure. The last line is `PASS inbox <version>` or
+`FAIL <step>: <reason> (rolled back: yes|no)`; the full log is written to
+`D:\_dev\_scratch\homelab-inbox-deploy-<timestamp>.log`. Afterwards run `inbox set-passcode`
+on the container once (it prints the one-time setup code). The inbox stays off until
+`inbox enable`.
+
+## Manual fallback
 
 Use this only if the one-command deploy is not available. About 15 minutes. Run from the repo
 on Windows PowerShell, one command per line. Placeholders: `<CTID>` (container id),
