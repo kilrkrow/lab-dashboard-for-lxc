@@ -53,6 +53,13 @@ test('C1d many addresses only trigger a global slow mode; the owner still gets i
     const owner = await h.client().post('/api/auth/login', { passcode: PASS, code: h.code(secret) }, from('198.51.100.7'));
     assert.equal(owner.status, 200, JSON.stringify(owner.body));
     assert.equal(new AuthStore(h.dir, () => h.clock.t).status().slowMode, true);
+    // a sustained flood keeps new addresses throttled, but the owner's known address is exempt
+    assert.equal((await h.client().post('/api/auth/login', WRONG, from('203.0.113.201'))).status, 401);
+    h.clock.t += 31_000;
+    assert.equal((await h.client().post('/api/auth/login', WRONG, from('203.0.113.202'))).status, 401);
+    assert.equal((await h.client().post('/api/auth/login', WRONG, from('203.0.113.203'))).status, 429);
+    const known = await h.client().post('/api/auth/login', { passcode: PASS, code: h.code(secret) }, from('198.51.100.7'));
+    assert.equal(known.status, 200, 'a recently successful address skips the global gap');
   } finally { await h.close(); }
 });
 

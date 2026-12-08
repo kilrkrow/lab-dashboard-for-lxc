@@ -20,6 +20,9 @@ export const MAX_FAILS = 5;
  */
 export const GLOBAL_MAX_FAILS = 50;
 export const GLOBAL_GAP_MS = 3_000;
+/** Clients that logged in successfully within this window skip the global gap (not the per-client limit). */
+export const KNOWN_MS = 30 * 86_400_000;
+const MAX_KNOWN = 50;
 export const ENROL_TTL_MS = 10 * 60_000;
 export const SETUP_TTL_MS = 24 * 3600_000;
 export const RECOVERY_CODES = 8;
@@ -45,9 +48,11 @@ export interface AuthState {
   recovery: Recovery[];
   sessions: Session[];
   lock: { clients: Record<string, ClientLock>; global: number[] };
+  /** client key -> last successful login, so a flood from new addresses cannot throttle the owner. */
+  known: Record<string, number>;
 }
 
-const empty = (): AuthState => ({ v: 1, passcode: null, setup: null, totp: null, pending: null, recovery: [], sessions: [], lock: { clients: {}, global: [] } });
+const empty = (): AuthState => ({ v: 1, passcode: null, setup: null, totp: null, pending: null, recovery: [], sessions: [], lock: { clients: {}, global: [] }, known: {} });
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
 
@@ -106,6 +111,7 @@ function normalise(raw: Partial<AuthState> & { lock?: unknown }): AuthState {
   s.lock = lk && typeof lk.clients === 'object' && lk.clients !== null && Array.isArray(lk.global)
     ? { clients: lk.clients as Record<string, ClientLock>, global: lk.global as number[] }
     : { clients: {}, global: [] };
+  if (typeof s.known !== 'object' || s.known === null) s.known = {};
   return s;
 }
 
@@ -202,7 +208,8 @@ export class AuthStore {
     const c = s.lock.clients[client];
     if (c && c.until !== null && now < c.until) throw new AuthError('locked', 'too many attempts; try again later', c.until);
     const recent = s.lock.global.filter((t) => now - t < LOCK_MS);
-    if (recent.length >= GLOBAL_MAX_FAILS) {
+    const known = s.known[client] !== undefined && now - s.known[client] < KNOWN_MS;
+    if (!known && recent.length >= GLOBAL_MAX_FAILS) {
       const next = Math.max(...recent) + GLOBAL_GAP_MS;
       if (now < next) throw new AuthError('locked', 'too many attempts; try again in a few seconds', next);
     }
@@ -239,6 +246,9 @@ export class AuthStore {
     s.sessions = s.sessions.filter((x) => this.alive(x, now));
     s.sessions.push({ idHash: sha(t), csrf, created: now, last: now, reenrol });
     delete s.lock.clients[client];
+    s.known[client] = now;
+    const known = Object.entries(s.known).filter(([, at]) => now - at < KNOWN_MS).sort((a, b) => b[1] - a[1]).slice(0, MAX_KNOWN);
+    s.known = Object.fromEntries(known);
     return { sessionToken: t, csrf, reenrol };
   }
 

@@ -17,9 +17,11 @@ Request bodies are capped at 64 KB. Errors are `{ "error": { "code", "message", 
 Session cookie `inbox_sid`: HttpOnly, Secure, SameSite=Strict, Path=/. Idle timeout 12 h (sliding),
 absolute 7 days. Five wrong attempts from one client lock that client for 15 minutes (429 with
 `until`); other clients are not affected. After 50 wrong attempts from all clients within 15
-minutes, every attempt must wait 3 s after the last failure (global slow mode). Nobody is locked
-out. The client is the TCP peer; `X-Forwarded-For` (right-most entry) or `X-Real-IP` is used only
+minutes, every attempt from an address without a successful login in the last 30 days must
+wait 3 s after the last failure (global slow mode); the owner's usual addresses skip it. The client is the TCP peer; `X-Forwarded-For` (right-most entry) or `X-Real-IP` is used only
 when the peer is loopback (the local proxy). `inbox unlock` clears all limits.
+Known limit: a client that reaches the container's nginx directly (not through the proxy manager)
+can set those headers itself. Restrict the container's port 80 to the proxy host to close that.
 
 Every POST, and `PUT /api/config`, needs:
 
