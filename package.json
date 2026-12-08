@@ -16,7 +16,7 @@
     "smoke": "powershell -NoProfile -File ./smoke.ps1",
     "cycle": "powershell -NoProfile -File ./agent-cycle.ps1",
     "broker:bundle": "node scripts/bundle-server.mjs",
-    "test:server": "node --import tsx --test \"server/inbox/__tests__/*.test.ts\" && sh scripts/lxc/b8-deploy.test.sh",
+    "test:server": "node --import tsx --test \"server/inbox/__tests__/*.test.ts\" && node scripts/run-b8.mjs",
     "lint:words": "node scripts/gen-inbox-words.mjs --check",
     "scan:h1": "node scripts/h1-scan.mjs",
     "ui:check": "npm run build && node --import tsx scripts/inbox-ui-check.mjs"
