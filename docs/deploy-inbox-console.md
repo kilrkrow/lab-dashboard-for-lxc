@@ -19,8 +19,10 @@ ssh <lxc-user>@<lxc-host> "sudo install -d -m 700 -o <service-user> <data-dir>"
 ssh <lxc-user>@<lxc-host> "sudo cp -p /opt/havenlab-broker/.env /opt/havenlab-broker/.env.pre-inbox"
 ```
 
-Add to `/opt/havenlab-broker/.env` (names only here; S2 refuses to start without the bind):
-`INBOX_DATA_DIR`, `BROKER_BIND` (`127.0.0.1`). Optional: `INBOX_ALLOWED_ORIGINS`, `INBOX_OWNER_LABEL`.
+Add to `/opt/havenlab-broker/.env` (names only here): `INBOX_DATA_DIR` (`<data-dir>`),
+`BROKER_BIND` (`127.0.0.1`; S2 refuses to start without it) and `INBOX_ALLOWED_ORIGINS`
+(`https://<dashboard-host>`; the container's nginx rewrites `Host`, so without it S2 logins and
+config saves get 403). Optional: `INBOX_OWNER_LABEL`.
 
 ## 3. Static site (2 min)
 
@@ -57,9 +59,9 @@ ssh <lxc-user>@<lxc-host> "curl -fsS http://127.0.0.1/api/health"
 ssh -t <lxc-user>@<lxc-host> "sudo -u <service-user> sh -c 'set -a; . /opt/havenlab-broker/.env; set +a; node /opt/havenlab-broker/server.mjs inbox set-passcode'"
 ```
 
-Expect `active`, `200`, and `{"ok":true,"version":"0.2.0"}`. Then in the browser: the
-dashboard loads as before, the version chip shows `v0.2.0`, the pencil opens login and the
-QR enrolment works. The inbox stays off until `inbox enable` (same `sh -c` wrapper as above);
+Expect `active`, `200`, and `{"ok":true,"version":"0.2.0"}`. `set-passcode` prints a one-time
+setup code (24 h). Then in the browser: the dashboard loads as before, the version chip shows
+`v0.2.0`, the pencil opens login, and passcode + setup code start the QR enrolment. The inbox stays off until `inbox enable` (same `sh -c` wrapper as above);
 after enabling, the Inbox button and badge appear in the header.
 
 ## 7. Rollback
