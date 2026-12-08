@@ -21,3 +21,9 @@ test('node version gate', () => {
   assert.equal(nodeVersionOk('22.16.0'), true);
   assert.equal(nodeVersionOk('24.1.0'), true);
 });
+
+test('isLoopbackBind: only 127.0.0.0/8 and ::1 count as loopback', async () => {
+  const { isLoopbackBind } = await import('../bind.js');
+  for (const a of ['127.0.0.1', '127.1.2.3', '::1', '::ffff:127.0.0.1']) assert.equal(isLoopbackBind(a), true, a);
+  for (const a of ['192.0.2.10', '198.51.100.1', '::2', 'fe80::1']) assert.equal(isLoopbackBind(a), false, a);
+});
