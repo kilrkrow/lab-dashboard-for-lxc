@@ -1,0 +1,92 @@
+/**
+ * Owner command line on the container: `node server.mjs inbox <command>`.
+ * Needs INBOX_DATA_DIR. Prints no secrets.
+ */
+import { assign, getItem, registerAgent } from './actions.js';
+import { schemaVersion } from './schema.js';
+import path from 'node:path';
+import { backupRaw, exportPlain, prune, rowCounts, snapshot, verifySnapshot } from './snapshot.js';
+import { openStore, validateDataDir } from './store.js';
+
+declare const __SERVER_VERSION__: string | undefined;
+export const SERVER_VERSION = typeof __SERVER_VERSION__ === 'string' ? __SERVER_VERSION__ : 'dev';
+
+const OWNER = { kind: 'owner' as const, name: process.env.INBOX_OWNER_LABEL || 'owner' };
+
+const USAGE = `usage: inbox <command>
+  version                    print the server version
+  status                     schema version, row counts, server UTC time
+  migrate                    apply pending migrations (snapshot first)
+  snapshot [label]           consistent snapshot into INBOX_DATA_DIR/snapshots
+  prune [keep]               keep the newest N snapshots (default 14)
+  export <dir>               plain JSON + Markdown export and attachments manifest
+  verify <snapshot-file>     integrity check, row counts and content hash
+  backup-raw <file>          copy the DB as-is, no migration (deploy rollback); prints 'none' if no DB
+  register-agent <name>      register an agent name (owner)
+  assign <id> <agent|none>   assign or unassign an item (owner)`;
+
+export async function runCli(argv: string[], out: (s: string) => void = (s) => console.log(s)): Promise<number> {
+  const [cmd, ...args] = argv;
+  if (cmd === 'version' || cmd === '--version') { out(`inbox v${SERVER_VERSION}`); return 0; }
+  if (!cmd || cmd === 'help' || cmd === '--help') { out(USAGE); return cmd ? 0 : 2; }
+  if (cmd === 'verify') {
+    if (!args[0]) { out(USAGE); return 2; }
+    const v = verifySnapshot(args[0]);
+    out(JSON.stringify(v, null, 2));
+    return v.ok ? 0 : 1;
+  }
+  if (cmd === 'backup-raw') {
+    if (!args[0] || !path.isAbsolute(args[0])) { out(USAGE); return 2; }
+    try {
+      const dir = validateDataDir(process.env.INBOX_DATA_DIR ?? '');
+      out(backupRaw(path.join(dir, 'inbox.db'), args[0]) ?? 'none');
+      return 0;
+    } catch (err) { out(`error: ${(err as Error).message}`); return 1; }
+  }
+  const store = openStore(process.env.INBOX_DATA_DIR ?? '');
+  const ctx = { db: store.db, now: Date.now };
+  try {
+    switch (cmd) {
+      case 'status':
+        out(JSON.stringify({ version: SERVER_VERSION, utc: new Date().toISOString(), schema: schemaVersion(store.db), counts: rowCounts(store.db) }, null, 2));
+        return 0;
+      case 'migrate':
+        out(`schema ${schemaVersion(store.db)}`);
+        return 0;
+      case 'snapshot':
+        out(snapshot(store.db, store.snapshotDir, args[0] ?? 'manual', Date.now()));
+        return 0;
+      case 'prune': {
+        const removed = prune(store.snapshotDir, args[0] ? Number(args[0]) : 14);
+        out(`removed ${removed.length}`);
+        return 0;
+      }
+      case 'export': {
+        if (!args[0]) { out(USAGE); return 2; }
+        const r = exportPlain(store.db, args[0], Date.now());
+        out(JSON.stringify(r.counts));
+        return 0;
+      }
+      case 'register-agent':
+        if (!args[0]) { out(USAGE); return 2; }
+        registerAgent(ctx, OWNER, args[0]);
+        out(`registered ${args[0]}`);
+        return 0;
+      case 'assign': {
+        if (args.length < 2) { out(USAGE); return 2; }
+        const item = getItem(store.db, args[0]);
+        const updated = assign(ctx, OWNER, args[0], args[1] === 'none' ? null : args[1], item?.version);
+        out(`${updated.id} -> ${updated.assignee ?? 'unassigned'}`);
+        return 0;
+      }
+      default:
+        out(USAGE);
+        return 2;
+    }
+  } catch (err) {
+    out(`error: ${(err as Error).message}`);
+    return 1;
+  } finally {
+    store.db.close();
+  }
+}

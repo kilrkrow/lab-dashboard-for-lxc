@@ -92,6 +92,8 @@ const AG_URL        = normalizeUrl(_agHost, 'http');
 const AG_USER       = e('ADGUARD_USER',  'admin');
 const AG_PASS       = e('ADGUARD_PASS');
 const PORT          = parseInt(e('PORT', '3000'), 10);
+declare const __SERVER_VERSION__: string | undefined;
+const SERVER_VERSION = typeof __SERVER_VERSION__ === 'string' ? __SERVER_VERSION__ : 'dev';
 
 const __dirname  = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR   = path.resolve(__dirname, '../dist');
@@ -1442,6 +1444,8 @@ const server = http.createServer(async (req, res) => {
     const q = new URL(url, 'http://localhost').searchParams;
     const force = q.get('refresh') === '1' || q.get('force') === '1';
 
+    // Liveness for the deploy script: version only, no upstream calls, no config.
+    if (pathname === '/api/health')   return json({ ok: true, version: SERVER_VERSION });
     if (pathname === '/api/dr7')      return json(await fetchDr7(force));
     if (pathname === '/api/repos')    return json(await fetchRepos(force));
     if (pathname === '/api/issues')   return json(await fetchIssues(force));

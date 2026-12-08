@@ -11,11 +11,13 @@ concurrency:
 
 jobs:
   check:
-    name: typecheck + build
+    name: typecheck + build + server tests + H1 scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -27,3 +29,13 @@ jobs:
 
       - name: Check (typecheck client+broker, production build)
         run: npm run check
+
+      - name: Bundle server
+        run: npm run broker:bundle
+
+      - name: H1 scan (added lines only)
+        if: github.event_name == 'pull_request'
+        env:
+          H1_BASE: origin/${{ github.base_ref }}
+          H1_NAMES: ${{ secrets.H1_NAMES }}
+        run: npm run scan:h1
