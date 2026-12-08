@@ -83,6 +83,16 @@ ls "$DATA"/deploy-backups/rolled-back-*/inbox.db >/dev/null 2>&1 || fail "migrat
 [ "$(rows)" = "$BEFORE" ] || fail "DB row count changed after DB restore"
 [ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "symlink not restored after schema change"
 
+# 5b. Rolling back to a release that predates /api/health (answers 404 there) still counts as running.
+sleep 1
+printf 'import http from "node:http";\nhttp.createServer((q, s) => { s.writeHead(404); s.end(); }).listen(Number(process.env.PORT), "127.0.0.1");\n' > "$T/legacy.mjs"
+mkdir -p "$APP/releases/legacy"; cp "$T/legacy.mjs" "$APP/releases/legacy/server.mjs"
+ln -sfn "$APP/releases/legacy/server.mjs" "$APP/server.mjs"; "$T/systemctl" restart havenlab-broker
+if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$T/broken.mjs" > "$T/out5b" 2>&1; then fail "broken deploy over legacy reported success"; fi
+grep -q 'rolled back to the previous release (healthy)' "$T/out5b" || { cat "$T/out5b"; fail "rollback to a release without /api/health not recognised"; }
+[ "$(readlink "$APP/server.mjs")" = "$APP/releases/legacy/server.mjs" ] || fail "symlink not restored to legacy"
+ln -sfn "$GOOD" "$APP/server.mjs"; "$T/systemctl" restart havenlab-broker
+
 # 6. First-ever deploy (no previous server.mjs) that fails: no rollback target, service left stopped.
 APP2="$T/app2"; mkdir -p "$APP2"; printf 'PORT=%s\nBROKER_BIND=127.0.0.1\n' "$PORT" > "$APP2/.env"
 "$T/systemctl" stop havenlab-broker
@@ -96,4 +106,4 @@ if sh "$ROOT/scripts/lxc/deploy-broker.sh" "$ROOT/dist-server/server.mjs" > "$T/
 grep -q 'BROKER_BIND is not set' "$T/out7" || { cat "$T/out7"; fail "missing-bind message"; }
 [ "$(readlink "$APP/server.mjs")" = "$GOOD" ] || fail "swapped despite missing bind"
 
-echo "B8 ok: deploy, backup, explicit restart, broken-bundle rollback, backup-abort, failing-restart rollback, DB restore, first-deploy, bind preflight"
+echo "B8 ok: deploy, backup, explicit restart, broken-bundle rollback, backup-abort, failing-restart rollback, DB restore, legacy rollback, first-deploy, bind preflight"

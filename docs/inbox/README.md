@@ -85,6 +85,10 @@ The broker gains one route, `GET /api/health`, which returns `{ ok, version }` a
    the previous program and nginx file, and restarts. On a first-ever deploy there is nothing to
    roll back to, so the service is left stopped. Keeps 5 stamped releases.
 
+Inbox writes made between the backup and a rollback (a few seconds) are not in the restored DB;
+they stay in the kept copy under `deploy-backups/rolled-back-<stamp>/`. A rollback to a release
+older than `/api/health` counts any HTTP answer from the port as running.
+
 Manual rollback to an earlier release: stop the service, copy the matching
 `deploy-backups/inbox-<stamp>.db` to `inbox.db` (remove `inbox.db-wal` and `inbox.db-shm`),
 point `server.mjs` at `releases/<previous stamp>/server.mjs`, start the service.
