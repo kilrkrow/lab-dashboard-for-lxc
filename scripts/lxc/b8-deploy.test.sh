@@ -6,7 +6,8 @@ T=$(mktemp -d)
 trap '[ -f "$T/pid" ] && kill "$(cat "$T/pid")" 2>/dev/null; rm -rf "$T"' EXIT
 fail() { printf 'B8 FAIL: %s\n' "$*" >&2; exit 1; }
 
-[ -f "$ROOT/dist-server/server.mjs" ] || (cd "$ROOT" && node scripts/bundle-server.mjs >/dev/null)
+# Always rebuild so the rehearsal never runs a stale bundle (B8_REUSE_BUNDLE=1 skips it).
+[ "${B8_REUSE_BUNDLE:-}" = 1 ] && [ -f "$ROOT/dist-server/server.mjs" ] || (cd "$ROOT" && node scripts/bundle-server.mjs >/dev/null)
 PORT=$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
 APP="$T/app"; DATA="$T/data"; mkdir -p "$APP" "$DATA"
 printf 'PORT=%s\nBROKER_BIND=127.0.0.1\nINBOX_DATA_DIR=%s\n' "$PORT" "$DATA" > "$APP/.env"
