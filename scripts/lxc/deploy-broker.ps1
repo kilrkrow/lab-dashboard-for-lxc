@@ -49,6 +49,9 @@ $bundle = Join-Path $root 'dist-server/server.mjs'
 $script = Join-Path $root 'scripts/lxc/deploy-broker.sh'
 if (-not (Test-Path -LiteralPath $bundle)) { throw "missing $bundle" }
 
+# RemoteDir is interpolated into a remote shell command: allow plain absolute paths only.
+if ($RemoteDir -notmatch '^/[A-Za-z0-9._/-]+$') { throw "RemoteDir must be an absolute path of letters, digits, . _ - / only" }
+
 $sshArgs = @()
 if ($SshKey) { $sshArgs += @('-i', $SshKey) }
 $target = "$LxcUser@$LxcHost"
