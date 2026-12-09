@@ -16,9 +16,15 @@ $env:LXC_PATH = '<static-web-root>'
 To run it from a local branch that is not pushed yet (local QA), add `-AllowLocal`. The checkout
 must still be clean and must contain the current `origin/main`.
 
-Before the first run the container's `/opt/havenlab-broker/.env` must already contain the names
-`INBOX_DATA_DIR`, `BROKER_BIND` and `INBOX_ALLOWED_ORIGINS` (only the names are checked, values are
-never printed). The script checks, backs up, deploys broker then site, verifies, and rolls back
+Any of the broker `.env` lines `INBOX_DATA_DIR`, `BROKER_BIND` and `INBOX_ALLOWED_ORIGINS` that are
+missing on the container are added by the script, after it copies `.env` to `.env.pre-inbox`, and a
+failed deploy puts `.env` back. Existing lines are never changed; if `BROKER_BIND` exists and is not
+`127.0.0.1`, the script stops in preflight. Values for missing lines: `BROKER_BIND=127.0.0.1`;
+`INBOX_DATA_DIR` from the `INBOX_DATA_DIR` key in `deploy.env` (default `/var/lib/havenlab-inbox`);
+`INBOX_ALLOWED_ORIGINS` from the `INBOX_ALLOWED_ORIGINS` key in `deploy.env`, or else the origin of
+`HAVEN_URL` when that is https. If the origins line is missing and neither gives an https origin,
+the script stops in preflight. `-DryRun` prints the lines that would be added and writes nothing.
+The script checks, backs up, deploys broker then site, verifies, and rolls back
 by itself on any failure. The last line is `PASS inbox <version>` or
 `FAIL <step>: <reason> (rolled back: yes|no)`; the full log is written to
 `D:\_dev\_scratch\homelab-inbox-deploy-<timestamp>.log`. Afterwards run `inbox set-passcode`

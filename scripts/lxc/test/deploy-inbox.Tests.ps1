@@ -12,6 +12,13 @@ BeforeDiscovery {
 }
 
 BeforeAll {
+        function Remove-EnvLines($fx, [string[]]$Names) {
+            $keep = Get-Content "$($fx.App)/.env" | Where-Object { $line = $_; -not ($Names | Where-Object { $line -match "^\s*$([regex]::Escape($_))\s*=" }) }
+            Set-Content "$($fx.App)/.env" ($keep -join "`n")
+        }
+        function Count-EnvLine($fx, [string]$Name) {
+            return @(Get-Content "$($fx.App)/.env" | Where-Object { $_ -match "^\s*$([regex]::Escape($Name))\s*=" }).Count
+        }
     $script:Src = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
     $script:Shims = Join-Path $PSScriptRoot 'fake-target'
     foreach ($f in 'dist/index.html', 'dist-server/server.mjs') {
@@ -63,6 +70,7 @@ BeforeAll {
             PATH = "$script:Shims$([IO.Path]::PathSeparator)$($script:Saved['PATH'] ?? $env:PATH)"; FAKE_DIR = $fx.Fake; FAKE_APP = $fx.App; FAKE_WWW = $fx.Www
             BROKER_PORT = "$($fx.Broker)"; FRONT_PORT = "$($fx.Web)"; HAVEN_SYNC_BACKEND = 'ssh-tar'; HEALTH_TRIES = '6'
             LXC_USER = $null; LXC_HOST = $null; LXC_PATH = $null; LXC_SSH_KEY = $null; DEPLOY_PVE_HOST = $null; DEPLOY_CTID = $null
+            INBOX_ALLOWED_ORIGINS = $null; INBOX_DATA_DIR = $null; HAVEN_URL = $null
             FAKE_SSH_DOWN = $null; FAKE_FAIL_ROLLBACK = $null; FAKE_FAIL_EXTRACT = $null; FAKE_NGINX_BAD = $null; FAKE_PCT_FAIL = $null; FX_FAIL_CHECK = $null
         }
         $env:INBOX_DATA_DIR = $fx.Data
@@ -223,7 +231,7 @@ Describe 'deploy-inbox.ps1 against the local fake target' -Skip:(-not $script:Ca
             (Get-Content "$($fx.App)/.env") | Where-Object { $_ -notmatch '^INBOX_ALLOWED_ORIGINS' } | Set-Content "$($fx.App)/.env"
             $b = Get-State $fx
             $r = Invoke-Deploy $fx
-            $r.Last | Should -Match '^FAIL preflight: missing in the container \.env: INBOX_ALLOWED_ORIGINS.* \(rolled back: no\)$'
+            $r.Last | Should -Match '^FAIL preflight: INBOX_ALLOWED_ORIGINS is missing in the container \.env and no https origin is available.* \(rolled back: no\)$'
             Get-State $fx | Should -Be $b
             Assert-NoSecrets $fx $r
         }
@@ -279,14 +287,84 @@ Describe 'deploy-inbox.ps1 against the local fake target' -Skip:(-not $script:Ca
         }
     }
 
+    Context 'broker .env lines' {
+
+        It 'lines missing: adds all three once, after the .env.pre-inbox backup, and passes' {
+            (Get-Content "$($fx.App)/.env") | Where-Object { $_ -notmatch "^(INBOX_DATA_DIR|BROKER_BIND|INBOX_ALLOWED_ORIGINS)=" } | Set-Content "$($fx.App)/.env"
+            $envBefore = Get-Content -Raw "$($fx.App)/.env"
+            $r = Invoke-Deploy $fx @('-InboxAllowedOrigins', 'https://dash.example', '-InboxDataDir', $fx.Data)
+            $r.Last | Should -Be "PASS inbox $script:Version"
+            foreach ($n in 'INBOX_DATA_DIR', 'BROKER_BIND', 'INBOX_ALLOWED_ORIGINS') { Count-EnvLine $fx $n | Should -Be 1 }
+            $env = Get-Content -Raw "$($fx.App)/.env"
+            $env | Should -Match '(?m)^BROKER_BIND=127\.0\.0\.1$'
+            $env | Should -Match '(?m)^INBOX_ALLOWED_ORIGINS=https://dash\.example$'
+            $env.StartsWith($envBefore.TrimEnd("`n")) | Should -BeTrue
+            (Get-Content -Raw "$($fx.App)/.env.pre-inbox").TrimEnd("`n") | Should -Be $envBefore.TrimEnd("`n")
+            Assert-NoSecrets $fx $r
+        }
+        It 'lines missing: uses the origin of an https HAVEN_URL and the default data dir' {
+            (Get-Content "$($fx.App)/.env") | Where-Object { $_ -notmatch "^(INBOX_DATA_DIR|INBOX_ALLOWED_ORIGINS)=" } | Set-Content "$($fx.App)/.env"
+            $r = Invoke-Deploy $fx @('-DryRun', '-HavenUrl', 'https://dash.example/some/path')
+            $r.Last | Should -Match 'dry run'
+            $r.Text | Should -Match '\+ INBOX_ALLOWED_ORIGINS=https://dash\.example(?=\s|$)'
+            $r.Text | Should -Match '\+ INBOX_DATA_DIR=/var/lib/havenlab-inbox'
+            $r.Text | Should -Not -Match '\+ BROKER_BIND'
+        }
+        It 'all present: adds nothing and leaves .env byte-identical' {
+            $envBefore = Get-Content -Raw "$($fx.App)/.env"
+            $r = Invoke-Deploy $fx @('-InboxAllowedOrigins', 'https://other.example')
+            $r.Last | Should -Be "PASS inbox $script:Version"
+            $r.Text | Should -Match 'all present; nothing to add'
+            Get-Content -Raw "$($fx.App)/.env" | Should -Be $envBefore
+        }
+        It 'wrong BIND: stops in preflight and changes nothing' {
+            (Get-Content "$($fx.App)/.env") -replace '^BROKER_BIND=.*$', 'BROKER_BIND=0.0.0.0' | Set-Content "$($fx.App)/.env"
+            $b = Get-State $fx
+            $r = Invoke-Deploy $fx
+            $r.Last | Should -Match '^FAIL preflight: BROKER_BIND in the container \.env is not 127\.0\.0\.1.* \(rolled back: no\)$'
+            $r.Text | Should -Not -Match '0\.0\.0\.0'
+            Get-State $fx | Should -Be $b
+        }
+        It 'no https origin: stops in preflight when the origins line is missing and HAVEN_URL is not https' {
+            (Get-Content "$($fx.App)/.env") | Where-Object { $_ -notmatch "^(INBOX_ALLOWED_ORIGINS)=" } | Set-Content "$($fx.App)/.env"
+            $b = Get-State $fx
+            $r = Invoke-Deploy $fx @('-HavenUrl', 'http://dash.example')
+            $r.Last | Should -Match '^FAIL preflight: INBOX_ALLOWED_ORIGINS is missing in the container \.env and no https origin is available.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $b
+        }
+        It 'dry run with missing lines prints exactly the lines that would be added and writes nothing' {
+            (Get-Content "$($fx.App)/.env") | Where-Object { $_ -notmatch "^(INBOX_DATA_DIR|BROKER_BIND|INBOX_ALLOWED_ORIGINS)=" } | Set-Content "$($fx.App)/.env"
+            $b = Get-State $fx
+            $r = Invoke-Deploy $fx @('-DryRun', '-InboxAllowedOrigins', 'https://dash.example', '-InboxDataDir', $fx.Data)
+            $r.Code | Should -Be 0
+            $r.Last | Should -Match 'dry run'
+            $r.Text | Should -Match '\+ INBOX_DATA_DIR='
+            $r.Text | Should -Match '\+ BROKER_BIND=127\.0\.0\.1'
+            $r.Text | Should -Match '\+ INBOX_ALLOWED_ORIGINS=https://dash\.example'
+            Get-State $fx | Should -Be $b
+            Test-Path "$($fx.App)/.env.pre-inbox" | Should -BeFalse
+        }
+        It 'backup fails after the .env edit: .env is put back and the new .env.pre-inbox copy is removed' {
+            (Get-Content "$($fx.App)/.env") | Where-Object { $_ -notmatch "^(INBOX_ALLOWED_ORIGINS)=" } | Set-Content "$($fx.App)/.env"
+            $envBefore = Get-Content -Raw "$($fx.App)/.env"
+            $bad = "$($fx.Repo)/dist-server/server.mjs"
+            [IO.File]::WriteAllText($bad, 'if (process.argv[3] === "backup-raw") { console.error("boom"); process.exit(1); }' + "`n" + [IO.File]::ReadAllText($bad))
+            $r = Invoke-Deploy $fx @('-InboxAllowedOrigins', 'https://dash.example')
+            $r.Last | Should -Match '^FAIL backup: remote backup failed.* \(rolled back: yes\)$'
+            Get-Content -Raw "$($fx.App)/.env" | Should -Be $envBefore
+            Test-Path "$($fx.App)/.env.pre-inbox" | Should -BeFalse
+            Get-Content -Raw "$($fx.Fake)/calls.log" | Should -Not -Match 'systemctl (stop|restart)'
+        }
+    }
+
     Context 'forced failures after the first change (must roll back and re-check)' {
-        It 'backup stage fails (database backup cannot be taken): live program, DB, env and site untouched' {
+        It 'backup stage fails (database backup cannot be taken): live program, DB, env and site untouched; the new .env.pre-inbox copy is undone' {
             $bad = "$($fx.Repo)/dist-server/server.mjs"
             [IO.File]::WriteAllText($bad, 'if (process.argv[3] === "backup-raw") { console.error("boom"); process.exit(1); }' + "`n" + [IO.File]::ReadAllText($bad))
             $envBefore = Get-Content -Raw "$($fx.App)/.env"
             $r = Invoke-Deploy $fx
-            $r.Last | Should -Match '^FAIL backup: remote backup failed.* \(rolled back: no\)$'
-            $r.Text | Should -Match 'nothing had been changed'
+            $r.Last | Should -Match '^FAIL backup: remote backup failed.* \(rolled back: yes\)$'
+            Test-Path "$($fx.App)/.env.pre-inbox" | Should -BeFalse
             Get-Serving $fx | Should -Be '0.1.0|0.1.0'
             Get-Content -Raw "$($fx.App)/.env" | Should -Be $envBefore
             (Get-Item "$($fx.App)/server.mjs").LinkTarget | Should -BeNullOrEmpty

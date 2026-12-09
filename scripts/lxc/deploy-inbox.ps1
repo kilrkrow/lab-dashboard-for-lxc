@@ -52,7 +52,13 @@ param(
     [switch]$Force,
     # Run from a local, not-yet-pushed branch (for local QA before a push). The checkout must still
     # be clean and must contain origin/main; the branch name is not checked.
-    [switch]$AllowLocal
+    [switch]$AllowLocal,
+    # Values for broker .env lines that are missing on the container (existing lines are never changed).
+    # INBOX_ALLOWED_ORIGINS: this key; if absent, the origin of HAVEN_URL, only when HAVEN_URL is https.
+    [string]$InboxAllowedOrigins = $env:INBOX_ALLOWED_ORIGINS,
+    # INBOX_DATA_DIR: this key; default /var/lib/havenlab-inbox.
+    [string]$InboxDataDir = $env:INBOX_DATA_DIR,
+    [string]$HavenUrl = $env:HAVEN_URL
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -73,6 +79,9 @@ if (Test-Path -LiteralPath $envFile) {
                 'DEPLOY_CTID' { if (-not $Ctid) { $Ctid = $v } }
                 'DEPLOY_REMOTE_BACKUP_DIR' { if (-not $RemoteBackupDir) { $RemoteBackupDir = $v } }
                 'DEPLOY_LOG_DIR' { if (-not $LogDir) { $LogDir = $v } }
+                'INBOX_ALLOWED_ORIGINS' { if (-not $InboxAllowedOrigins) { $InboxAllowedOrigins = $v } }
+                'INBOX_DATA_DIR' { if (-not $InboxDataDir) { $InboxDataDir = $v } }
+                'HAVEN_URL' { if (-not $HavenUrl) { $HavenUrl = $v } }
             }
         }
     }
@@ -82,7 +91,7 @@ if (-not $RemoteBackupDir) { $RemoteBackupDir = '/var/backups/havenlab-inbox' }
 
 $script:Stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
 $script:Step = 'preflight'
-$script:Touched = @{ data = $false; broker = $false; static = $false }
+$script:Touched = @{ data = $false; broker = $false; static = $false; envcopy = $false; env = $false }
 $script:StageDir = $null
 $script:StaticBackupDir = $null
 $script:LogFile = $null
@@ -171,11 +180,20 @@ safe_dir() { case "$1" in /*) case "$1" in *[!A-Za-z0-9._/-]*) return 1;; esac; 
 
 $RS_FACTS = $RS_COMMON + "`n" + @'
 echo "@@node=$(node -v 2>/dev/null || echo none)"
+if [ -f "$envf" ]; then echo "@@env_file=1"; else echo "@@env_file=0"; fi
 miss=""
 for n in INBOX_DATA_DIR BROKER_BIND INBOX_ALLOWED_ORIGINS; do
-  if [ -f "$envf" ] && grep -Eq "^[[:space:]]*(export[[:space:]]+)?${n}=[\"']?[^\"'[:space:]]" "$envf"; then :; else miss="$miss $n"; fi
+  c=$(awk -v n="$n" '$0 ~ "^[[:space:]]*(export[[:space:]]+)?" n "[[:space:]]*=" { c++ } END { print c+0 }' "$envf" 2>/dev/null)
+  if [ "${c:-0}" -gt 0 ]; then :; else miss="$miss $n"; fi
 done
 echo "@@env_missing=${miss# }"
+# BROKER_BIND: only its state leaves the container (missing | loopback | other), never the value.
+if grep -Eq "^[[:space:]]*(export[[:space:]]+)?BROKER_BIND[[:space:]]*=" "$envf" 2>/dev/null; then
+  b=$(awk -v n=BROKER_BIND 'match($0, "^[[:space:]]*(export[[:space:]]+)?" n "[[:space:]]*=") { val=substr($0, RLENGTH+1) } END { print val }' "$envf")
+  b=$(printf '%s' "$b" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+  if [ "$b" = "127.0.0.1" ]; then echo "@@bind_state=loopback"; else echo "@@bind_state=other"; fi
+else echo "@@bind_state=missing"; fi
+if [ -f "$APP/.env.pre-inbox" ]; then echo "@@pre_existed=1"; else echo "@@pre_existed=0"; fi
 d=$(data_dir)
 dok=0
 if safe_dir "$d"; then case "$d" in "$WEBROOT"|"$WEBROOT"/*) ;; *) dok=1;; esac; fi
@@ -218,10 +236,42 @@ JS
 echo "@@svc_active=$(systemctl is-active "$SVC" 2>/dev/null || true)"
 '@
 
-$RS_BACKUP = $RS_COMMON + "`n" + @'
-mkdir -p "$BKDIR" && chmod 700 "$BKDIR" || { echo "backup dir not writable"; exit 1; }
+# Copies .env to .env.pre-inbox BEFORE any .env edit, and records whether that copy existed before.
+$RS_ENVCOPY = $RS_COMMON + "`n" + @'
+if [ -f "$APP/.env.pre-inbox" ]; then echo "@@pre_existed=1"; else echo "@@pre_existed=0"; fi
 cp -p "$envf" "$APP/.env.pre-inbox" && chmod 600 "$APP/.env.pre-inbox" || { echo "env copy failed"; exit 1; }
 echo "@@env_copy=1"
+'@
+
+# Appends only the broker .env lines that are missing. Existing lines are never rewritten.
+# ADD_* = 1 means "add this line if it is still missing". Values arrive as quoted assignments.
+$RS_ENVADD = $RS_COMMON + "`n" + @'
+[ -f "$envf" ] || { echo "no .env"; exit 1; }
+has() { c=$(awk -v n="$1" '$0 ~ "^[[:space:]]*(export[[:space:]]+)?" n "[[:space:]]*=" { c++ } END { print c+0 }' "$envf" 2>/dev/null); [ "${c:-0}" -gt 0 ]; }
+added=""
+add_line() {
+  if [ -s "$envf" ] && [ -n "$(tail -c 1 "$envf")" ]; then printf '\n' >> "$envf" || return 1; fi
+  printf '%s=%s\n' "$1" "$2" >> "$envf" || return 1
+  added="$added $1"
+}
+if [ "$ADD_DATA" = 1 ] && ! has INBOX_DATA_DIR; then add_line INBOX_DATA_DIR "$NEW_DATA" || exit 1; fi
+if [ "$ADD_BIND" = 1 ] && ! has BROKER_BIND; then add_line BROKER_BIND 127.0.0.1 || exit 1; fi
+if [ "$ADD_ORIGINS" = 1 ] && ! has INBOX_ALLOWED_ORIGINS; then add_line INBOX_ALLOWED_ORIGINS "$NEW_ORIGINS" || exit 1; fi
+echo "@@env_added=${added# }"
+'@
+
+# Undo for changes to .env and its .env.pre-inbox copy when the broker itself was not touched:
+# put .env back from .env.pre-inbox, then drop the copy if this run created it. No service restart.
+$RS_ENVUNDO = $RS_COMMON + "`n" + @'
+if [ -f "$APP/.env.pre-inbox" ]; then
+  if cp -p "$APP/.env.pre-inbox" "$envf"; then echo "@@env_restored=1"; else echo "@@env_restored=0"; exit 1; fi
+  if [ "$PREEXISTED" = 0 ]; then rm -f "$APP/.env.pre-inbox" && echo "@@pre_removed=1"; fi
+else echo "@@env_restored=no_copy"; fi
+exit 0
+'@
+
+$RS_BACKUP = $RS_COMMON + "`n" + @'
+mkdir -p "$BKDIR" && chmod 700 "$BKDIR" || { echo "backup dir not writable"; exit 1; }
 d=$(data_dir)
 if safe_dir "$d"; then
   out=$(INBOX_DATA_DIR="$d" node "$STAGE/server.mjs" inbox backup-raw "$BKDIR/inbox-$STAMP.db" 2>&1) || { echo "db backup failed"; exit 1; }
@@ -288,10 +338,38 @@ if safe_dir "$d"; then
   fi
 fi
 if [ -f "$APP/.env.pre-inbox" ] && cp -p "$APP/.env.pre-inbox" "$APP/.env"; then echo "@@env_restored=1"; else echo "@@env_restored=0"; rc=1; fi
+# Drop the .env.pre-inbox copy when this run created it, so rollback leaves no stray file.
+if [ "$PREEXISTED" = 0 ]; then rm -f "$APP/.env.pre-inbox" && echo "@@pre_removed=1"; fi
 systemctl restart "$SVC" || rc=1
 i=0; while [ "$i" -lt 20 ]; do [ "$(systemctl is-active "$SVC" 2>/dev/null)" = active ] && break; i=$((i+1)); sleep 1; done
 exit $rc
 '@
+
+# ── broker .env lines: what is missing on the container, and which values would be added ──────
+function Remove-Quotes([string]$v) {
+    $v = ([string]$v).Trim()
+    if ($v.Length -ge 2 -and (($v[0] -eq '"' -and $v[$v.Length - 1] -eq '"') -or ($v[0] -eq "'" -and $v[$v.Length - 1] -eq "'"))) { $v = $v.Substring(1, $v.Length - 2) }
+    return $v.Trim()
+}
+# scheme://host[:port] of an absolute https URL; '' when it is not https.
+function Get-HttpsOrigin([string]$Url) {
+    $u = $null
+    if (-not [uri]::TryCreate((Remove-Quotes $Url), [System.UriKind]::Absolute, [ref]$u)) { return '' }
+    if ($u.Scheme -ne 'https' -or $u.UserInfo) { return '' }
+    return $u.GetLeftPart([System.UriPartial]::Authority).TrimEnd('/')
+}
+# One origin or a comma list of https origins, normalised; '' when any part is not an https origin.
+function Get-OriginsValue([string]$Raw) {
+    $parts = @((Remove-Quotes $Raw).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($parts.Count -eq 0) { return '' }
+    $out = @()
+    foreach ($part in $parts) {
+        $o = Get-HttpsOrigin $part
+        if (-not $o -or $part.TrimEnd('/') -ne $o) { return '' }
+        $out += $o
+    }
+    return ($out -join ',')
+}
 
 # ── helpers ───────────────────────────────────────────────────────────────────────────────────
 function Get-LocalFreeMB {
@@ -332,9 +410,19 @@ function Invoke-Rollback {
     elseif ($script:Touched.static) { $ok = $false; Say '[rollback] static site changed but no web root backup is known: restore it with restore.ps1 -List' }
     if ($script:Touched.broker -or $script:Touched.data) {
         $v = @{ APP = $RemoteDir; SVC = $ServiceName; STAMP = $script:Stamp; DBBACKUP = $script:DbBackup
-                PREVKIND = $script:Facts['prog']; PREVTARGET = $script:Facts['prog_target'] }
+                PREVKIND = $script:Facts['prog']; PREVTARGET = $script:Facts['prog_target']; PREEXISTED = $script:PreExisted }
         $r = Invoke-Remote 'rollback' $RS_ROLLBACK $v
         if ($r.Code -ne 0) { $ok = $false; Say '[rollback] broker/db/env restore FAILED' } else { Say '[rollback] broker program, database and env file restored; service restarted' }
+    }
+    elseif ($script:Touched.envcopy -or $script:Touched.env) {
+        # Only .env / its .env.pre-inbox copy changed: undo those, no service restart.
+        $r = Invoke-Remote 'envundo' $RS_ENVUNDO @{ APP = $RemoteDir; SVC = $ServiceName; PREEXISTED = $script:PreExisted }
+        if ($r.Code -ne 0) { $ok = $false; Say '[rollback] .env restore FAILED' }
+        else {
+            $msg = '[rollback] .env restored from .env.pre-inbox'
+            if ($r.Facts['pre_removed'] -eq '1') { $msg += '; the .env.pre-inbox copy this run created was removed' }
+            Say $msg
+        }
     }
     $p = Get-Probe 8
     if (-not $p) { $ok = $false; Say '[rollback] re-check: no answer' }
@@ -427,14 +515,52 @@ try {
     $fr = Invoke-Remote 'facts' $RS_FACTS @{ APP = $RemoteDir; WEBROOT = $LxcPath; SVC = $ServiceName; BKDIR = $RemoteBackupDir }
     if ($fr.Code -ne 0) { Stop-Step 'preflight' 'remote read-only checks did not run' }
     $script:Facts = $fr.Facts
+    $script:PreExisted = $script:Facts['pre_existed']
     $nv = $script:Facts['node']
     if ($nv -notmatch '^v(\d+)\.(\d+)\.') { Stop-Step 'preflight' 'node is not installed on the container' }
     # The inbox uses node:sqlite, which needs Node >= 22.16 (server/inbox/sqlite.ts, package.json engines).
     if ([int]$Matches[1] -lt 22 -or ([int]$Matches[1] -eq 22 -and [int]$Matches[2] -lt 16)) { Stop-Step 'preflight' "node $nv on the container is older than 22.16" }
     Say "  remote node: $nv"
-    if ($script:Facts['env_missing']) { Stop-Step 'preflight' "missing in the container .env: $($script:Facts['env_missing']) (add them; names only are checked)" }
-    Say '  remote .env names present: INBOX_DATA_DIR, BROKER_BIND, INBOX_ALLOWED_ORIGINS'
-    if ($script:Facts['datadir_ok'] -ne '1') { Stop-Step 'preflight' 'INBOX_DATA_DIR must be an absolute plain path outside the web root' }
+    if ($script:Facts['env_file'] -ne '1') { Stop-Step 'preflight' "no .env in $RemoteDir on the container" }
+    $missing = @()
+    if ($script:Facts['env_missing']) { $missing = @($script:Facts['env_missing'] -split '\s+' | Where-Object { $_ }) }
+    $script:AddData = $missing -contains 'INBOX_DATA_DIR'
+    $script:AddBind = $missing -contains 'BROKER_BIND'
+    $script:AddOrigins = $missing -contains 'INBOX_ALLOWED_ORIGINS'
+    if ($script:Facts['bind_state'] -eq 'other') { Stop-Step 'preflight' 'BROKER_BIND in the container .env is not 127.0.0.1; not changing an existing value, fix it by hand' }
+    # INBOX_DATA_DIR value for a missing line: deploy.env key, else the default.
+    $script:NewData = Remove-Quotes $InboxDataDir
+    if (-not $script:NewData) { $script:NewData = '/var/lib/havenlab-inbox' }
+    if ($script:AddData) {
+        if ($script:NewData -notmatch '^/[A-Za-z0-9._/-]+$') { Stop-Step 'preflight' 'INBOX_DATA_DIR (deploy.env) must be an absolute plain path' }
+        $wr = $LxcPath.TrimEnd('/')
+        if ($script:NewData.TrimEnd('/') -eq $wr -or $script:NewData.StartsWith("$wr/")) { Stop-Step 'preflight' 'INBOX_DATA_DIR (deploy.env) must be outside the web root' }
+    }
+    elseif ($script:Facts['datadir_ok'] -ne '1') { Stop-Step 'preflight' 'INBOX_DATA_DIR in the container .env must be an absolute plain path outside the web root' }
+    # INBOX_ALLOWED_ORIGINS value for a missing line: deploy.env key, else the origin of an https HAVEN_URL.
+    $script:NewOrigins = ''
+    $script:OriginsSource = ''
+    if ($script:AddOrigins) {
+        if (Remove-Quotes $InboxAllowedOrigins) {
+            $script:NewOrigins = Get-OriginsValue $InboxAllowedOrigins
+            $script:OriginsSource = 'deploy.env INBOX_ALLOWED_ORIGINS'
+            if (-not $script:NewOrigins) { Stop-Step 'preflight' 'INBOX_ALLOWED_ORIGINS in deploy.env is not an https origin (expected https://<dashboard-host>)' }
+        }
+        else {
+            $script:NewOrigins = Get-HttpsOrigin $HavenUrl
+            $script:OriginsSource = 'origin of HAVEN_URL'
+            if (-not $script:NewOrigins) { Stop-Step 'preflight' 'INBOX_ALLOWED_ORIGINS is missing in the container .env and no https origin is available: set INBOX_ALLOWED_ORIGINS in deploy.env, or set HAVEN_URL to an https URL' }
+        }
+    }
+    $script:EnvAddLines = @()
+    if ($script:AddData) { $script:EnvAddLines += "INBOX_DATA_DIR=$($script:NewData)" }
+    if ($script:AddBind) { $script:EnvAddLines += 'BROKER_BIND=127.0.0.1' }
+    if ($script:AddOrigins) { $script:EnvAddLines += "INBOX_ALLOWED_ORIGINS=$($script:NewOrigins)" }
+    if ($script:EnvAddLines.Count -eq 0) { Say '  remote .env: INBOX_DATA_DIR, BROKER_BIND, INBOX_ALLOWED_ORIGINS all present; nothing to add' }
+    else {
+        Say "  remote .env: missing $($missing -join ', '); will add after the .env.pre-inbox backup:"
+        foreach ($l in $script:EnvAddLines) { Say "    + $l" }
+    }
     if ([int]$script:Facts['free_min_mb'] -lt $MinRemoteFreeMB) { Stop-Step 'preflight' "container free disk $($script:Facts['free_min_mb']) MB < $MinRemoteFreeMB MB" }
     Say "  remote disk: ok ($($script:Facts['free_min_mb']) MB free at the tightest spot)"
     if ($script:Facts['nginx'] -eq 'fail') { Stop-Step 'preflight' 'nginx -t fails on the container already; fix it first' }
@@ -447,7 +573,7 @@ try {
     Say "  current: service $($script:Old['svc_active']), page $($script:Old['web_code']), broker $($script:Old['health_version']), site v$($script:Old['chip'])"
     if ($script:Old['svc_active'] -ne 'active') { Stop-Step 'preflight' 'the broker service is not active before the deploy' }
 
-    if (-not $Force -and $script:Old['health_version'] -eq $script:Expected -and $script:Old['chip'] -eq $script:Expected) {
+    if (-not $Force -and $script:EnvAddLines.Count -eq 0 -and $script:Old['health_version'] -eq $script:Expected -and $script:Old['chip'] -eq $script:Expected) {
         Say "already at $($script:Expected): nothing to do (use -Force to redeploy)"
         $final = "PASS inbox $($script:Expected)"; $exit = 0
         throw 'DONE'
@@ -455,6 +581,11 @@ try {
     $method = if ($PveHost) { 'pct' } else { 'tar' }
     if ($DryRun) {
         Say '[DRY] plan, nothing below is executed:'
+        if ($script:EnvAddLines.Count -eq 0) { Say '[DRY] .env: no lines to add (INBOX_DATA_DIR, BROKER_BIND, INBOX_ALLOWED_ORIGINS all present)' }
+        else {
+            Say '[DRY] .env lines that would be added (after the .env.pre-inbox backup):'
+            foreach ($l in $script:EnvAddLines) { Say "[DRY]   + $l" }
+        }
         Say "[DRY] 2/5 BACKUP: $(if ($PveHost) { 'pct snapshot pre-inbox-<stamp> on the Proxmox host (falls back to a tar if it fails)' } else { 'tar of web root + broker folder (no .env) on the container' }); .env copied to .env.pre-inbox; inbox backup-raw of the database"
         Say '[DRY] 3/5 BROKER: create/secure the data folder (0700, files 0600); scripts/lxc/deploy-broker.ps1 (new release stamp, previous kept, DB backup, restart, health check, auto rollback); inbox migrate'
         Say '[DRY] 4/5 STATIC: deploy.ps1 (backs up the web root locally, then replaces dist/ files only)'
@@ -484,14 +615,29 @@ try {
             $method = 'tar'
         }
     }
+    # .env.pre-inbox copy first, tracked, so any later failure can put .env back and drop a copy this run created.
+    $r = Invoke-Remote 'envcopy' $RS_ENVCOPY @{ APP = $RemoteDir; SVC = $ServiceName }
+    if ($r.Facts.ContainsKey('pre_existed')) { $script:PreExisted = $r.Facts['pre_existed'] }
+    if ($r.Code -ne 0 -or $r.Facts['env_copy'] -ne '1') { Stop-Step 'backup' 'could not copy .env to .env.pre-inbox' }
+    $script:Touched.envcopy = $true
+    Say "  env file copied to $RemoteDir/.env.pre-inbox"
+    if ($script:EnvAddLines.Count -gt 0) {
+        $script:Touched.env = $true
+        $v = @{ APP = $RemoteDir; SVC = $ServiceName
+                ADD_DATA = $(if ($script:AddData) { '1' } else { '0' }); ADD_BIND = $(if ($script:AddBind) { '1' } else { '0' }); ADD_ORIGINS = $(if ($script:AddOrigins) { '1' } else { '0' })
+                NEW_DATA = $script:NewData; NEW_ORIGINS = $script:NewOrigins }
+        $r = Invoke-Remote 'envadd' $RS_ENVADD $v
+        if ($r.Code -ne 0) { Stop-Step 'backup' 'could not add the missing .env lines' }
+        Say "  .env lines added: $($r.Facts['env_added'])"
+    }
     $r = Invoke-Remote 'backup' $RS_BACKUP @{ APP = $RemoteDir; WEBROOT = $LxcPath; SVC = $ServiceName; BKDIR = $RemoteBackupDir; STAMP = $script:Stamp; STAGE = $script:StageDir; METHOD = $method }
-    if ($r.Code -ne 0) { Stop-Step 'backup' "remote backup failed ($((($r.Lines | Where-Object { $_ -notmatch '^@@' } | Select-Object -Last 1)))); nothing was changed" }
+    if ($r.Code -ne 0) { Stop-Step 'backup' "remote backup failed ($((($r.Lines | Where-Object { $_ -notmatch '^@@' } | Select-Object -Last 1))))" }
     $script:DbBackup = $r.Facts['db_backup']
     if (-not $script:DbBackup -or ($script:DbBackup -ne 'none' -and $script:DbBackup -notmatch '^/[A-Za-z0-9._/-]+$')) { Stop-Step 'backup' 'database backup result not understood' }
     if ($method -eq 'tar') { $backupWhere = "tar $($r.Facts['tar']) on the container (web root + broker folder, no .env)" }
     Say "  method: $method"
     Say "  backup: $backupWhere"
-    Say "  database: $(if ($script:DbBackup -eq 'none') { 'no inbox database yet' } else { "backup-raw copy $($script:DbBackup)" }); env file copied in place to $RemoteDir/.env.pre-inbox"
+    Say "  database: $(if ($script:DbBackup -eq 'none') { 'no inbox database yet' } else { "backup-raw copy $($script:DbBackup)" })"
 
     # ---------------- 3. BROKER ----------------
     $script:Step = 'broker'
@@ -557,7 +703,7 @@ catch {
         if ($m -match '^STEP\|([a-z]+)\|(.*)$') { $step = $Matches[1]; $reason = $Matches[2] }
         else { $reason = "unexpected error: $m" }
         Write-Log "failure at ${step}: $reason"
-        $any = $script:Touched.data -or $script:Touched.broker -or $script:Touched.static
+        $any = $script:Touched.data -or $script:Touched.broker -or $script:Touched.static -or $script:Touched.envcopy -or $script:Touched.env
         $rolled = 'no'
         if ($any) {
             $okRb = $false
