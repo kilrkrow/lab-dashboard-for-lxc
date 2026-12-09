@@ -49,7 +49,10 @@ param(
     [int]$MinLocalFreeMB = 500,
     [switch]$DryRun,
     # Redeploy even when the container already reports this version.
-    [switch]$Force
+    [switch]$Force,
+    # Run from a local, not-yet-pushed branch (for local QA before a push). The checkout must still
+    # be clean and must contain origin/main; the branch name is not checked.
+    [switch]$AllowLocal
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -126,7 +129,8 @@ function Invoke-Native([string]$File, [string[]]$ArgList) {
 }
 
 # Runs a POSIX sh script on the target. Values travel as quoted assignments; the script itself
-# travels base64 encoded, so there is no shell quoting to get wrong. Returns @@key=value facts.
+# travels base64 encoded and is piped into sh, so there is no shell quoting to get wrong and no
+# temp file is written on the container. Returns @@key=value facts.
 function Invoke-Remote([string]$Label, [string]$Body, [hashtable]$Vars = @{}, [string]$To = $script:Target) {
     $pre = New-Object System.Text.StringBuilder
     foreach ($k in $Vars.Keys) {
@@ -136,7 +140,8 @@ function Invoke-Remote([string]$Label, [string]$Body, [hashtable]$Vars = @{}, [s
     }
     $text = (($pre.ToString() + $Body) -replace "`r`n", "`n")
     $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
-    $cmd = 'umask 077; f=/tmp/hli.$$.sh; echo ' + $b64 + ' | base64 -d > $f && sh $f; rc=$?; rm -f $f; exit $rc'
+    # The script is piped straight into sh: no temp file is written on the container (dry run stays read-only).
+    $cmd = 'echo ' + $b64 + ' | base64 -d | sh'
     $r = Invoke-Native 'ssh' ((Get-SshArgs) + @($To, $cmd))
     $facts = @{}
     foreach ($l in $r.Lines) {
@@ -374,12 +379,23 @@ try {
     if ($dirty.Code -ne 0) { Stop-Step 'preflight' 'not a git checkout' }
     if (@($dirty.Lines | Where-Object { $_ }).Count -gt 0) { Stop-Step 'preflight' "the checkout has uncommitted changes" }
     $br = (Invoke-Native 'git' @('-C', $root, 'rev-parse', '--abbrev-ref', 'HEAD')).Lines | Select-Object -First 1
-    if ($br -ne $Branch) { Stop-Step 'preflight' "checkout is on '$br', expected '$Branch'" }
     $head = (Invoke-Native 'git' @('-C', $root, 'rev-parse', 'HEAD')).Lines | Select-Object -First 1
-    $ls = Invoke-Native 'git' @('-C', $root, 'ls-remote', 'origin', "refs/heads/$Branch")
-    if ($ls.Code -ne 0 -or -not $ls.Lines) { Stop-Step 'preflight' 'cannot read origin (git ls-remote failed)' }
-    if ((($ls.Lines | Select-Object -First 1) -split '\s+')[0] -ne $head) { Stop-Step 'preflight' "local $Branch is not the same commit as origin/$Branch (pull first)" }
-    Say "  git: clean, on $Branch, matches origin"
+    if ($AllowLocal) {
+        # Local QA branch: any branch name, HEAD may be ahead of origin/main, but must contain it.
+        $ls = Invoke-Native 'git' @('-C', $root, 'ls-remote', 'origin', 'refs/heads/main')
+        if ($ls.Code -ne 0 -or -not $ls.Lines) { Stop-Step 'preflight' 'cannot read origin (git ls-remote failed)' }
+        $originMain = (($ls.Lines | Select-Object -First 1) -split '\s+')[0]
+        $anc = Invoke-Native 'git' @('-C', $root, 'merge-base', '--is-ancestor', $originMain, $head)
+        if ($anc.Code -ne 0) { Stop-Step 'preflight' 'this checkout does not contain the current origin/main (rebase the local branch onto it first)' }
+        Say "  git: clean, on local branch '$br' (-AllowLocal), contains origin/main"
+    }
+    else {
+        if ($br -ne $Branch) { Stop-Step 'preflight' "checkout is on '$br', expected '$Branch' (use -AllowLocal to run from a local branch)" }
+        $ls = Invoke-Native 'git' @('-C', $root, 'ls-remote', 'origin', "refs/heads/$Branch")
+        if ($ls.Code -ne 0 -or -not $ls.Lines) { Stop-Step 'preflight' 'cannot read origin (git ls-remote failed)' }
+        if ((($ls.Lines | Select-Object -First 1) -split '\s+')[0] -ne $head) { Stop-Step 'preflight' "local $Branch is not the same commit as origin/$Branch (pull first, or use -AllowLocal for a local branch)" }
+        Say "  git: clean, on $Branch, matches origin"
+    }
     # local: disk
     $free = Get-LocalFreeMB
     if ($free -ge 0 -and $free -lt $MinLocalFreeMB) { Stop-Step 'preflight' "local free disk ${free} MB < $MinLocalFreeMB MB" }
@@ -412,8 +428,9 @@ try {
     if ($fr.Code -ne 0) { Stop-Step 'preflight' 'remote read-only checks did not run' }
     $script:Facts = $fr.Facts
     $nv = $script:Facts['node']
-    if ($nv -notmatch '^v(\d+)\.') { Stop-Step 'preflight' 'node is not installed on the container' }
-    if ([int]$Matches[1] -lt 20) { Stop-Step 'preflight' "node $nv on the container is older than 20" }
+    if ($nv -notmatch '^v(\d+)\.(\d+)\.') { Stop-Step 'preflight' 'node is not installed on the container' }
+    # The inbox uses node:sqlite, which needs Node >= 22.16 (server/inbox/sqlite.ts, package.json engines).
+    if ([int]$Matches[1] -lt 22 -or ([int]$Matches[1] -eq 22 -and [int]$Matches[2] -lt 16)) { Stop-Step 'preflight' "node $nv on the container is older than 22.16" }
     Say "  remote node: $nv"
     if ($script:Facts['env_missing']) { Stop-Step 'preflight' "missing in the container .env: $($script:Facts['env_missing']) (add them; names only are checked)" }
     Say '  remote .env names present: INBOX_DATA_DIR, BROKER_BIND, INBOX_ALLOWED_ORIGINS'

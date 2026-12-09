@@ -13,6 +13,9 @@ $env:LXC_PATH = '<static-web-root>'
 .\scripts\lxc\deploy-inbox.ps1           # the deploy
 ```
 
+To run it from a local branch that is not pushed yet (local QA), add `-AllowLocal`. The checkout
+must still be clean and must contain the current `origin/main`.
+
 Before the first run the container's `/opt/havenlab-broker/.env` must already contain the names
 `INBOX_DATA_DIR`, `BROKER_BIND` and `INBOX_ALLOWED_ORIGINS` (only the names are checked, values are
 never printed). The script checks, backs up, deploys broker then site, verifies, and rolls back

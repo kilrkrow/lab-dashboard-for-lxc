@@ -246,6 +246,39 @@ Describe 'deploy-inbox.ps1 against the local fake target' -Skip:(-not $script:Ca
         }
     }
 
+    Context '-AllowLocal (local, not-yet-pushed QA branch)' {
+        It 'without -AllowLocal a local branch ahead of origin/main is refused' {
+            git -C $fx.Repo switch -q -c local-qa; Set-Content "$($fx.Repo)/local.txt" 'x'; git -C $fx.Repo add -A; git -C $fx.Repo commit -q -m local
+            $r = Invoke-Deploy $fx @('-DryRun')
+            $r.Last | Should -Match '^FAIL preflight: .*expected .main.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+        It 'with -AllowLocal the dry run passes from that local branch and changes nothing' {
+            git -C $fx.Repo switch -q -c local-qa; Set-Content "$($fx.Repo)/local.txt" 'x'; git -C $fx.Repo add -A; git -C $fx.Repo commit -q -m local
+            $r = Invoke-Deploy $fx @('-DryRun', '-AllowLocal')
+            $r.Code | Should -Be 0
+            $r.Last | Should -Match "^PASS inbox $([regex]::Escape($script:Version)) \(dry run"
+            $r.Text | Should -Match '-AllowLocal'
+            Get-State $fx | Should -Be $before
+        }
+        It 'with -AllowLocal a dirty checkout is still refused' {
+            git -C $fx.Repo switch -q -c local-qa
+            Add-Content "$($fx.Repo)/package.json" ' '
+            $r = Invoke-Deploy $fx @('-DryRun', '-AllowLocal')
+            $r.Last | Should -Match '^FAIL preflight: .*uncommitted.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+        It 'with -AllowLocal a branch that does not contain the current origin/main is refused' {
+            git -C $fx.Repo switch -q -c local-qa
+            Set-Content "$($fx.Repo)/newer.txt" 'n'; git -C $fx.Repo add -A; git -C $fx.Repo commit -q -m newer-main
+            git -C $fx.Repo push -q origin HEAD:main 2>$null   # origin/main moves ahead of the "older" branch
+            git -C $fx.Repo switch -q -c older HEAD~1
+            $r = Invoke-Deploy $fx @('-DryRun', '-AllowLocal')
+            $r.Last | Should -Match '^FAIL preflight: .*does not contain the current origin/main.* \(rolled back: no\)$'
+            Get-State $fx | Should -Be $before
+        }
+    }
+
     Context 'forced failures after the first change (must roll back and re-check)' {
         It 'backup stage fails (database backup cannot be taken): live program, DB, env and site untouched' {
             $bad = "$($fx.Repo)/dist-server/server.mjs"
