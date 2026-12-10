@@ -6,8 +6,11 @@ export const APPEND_ONLY_TABLES = [
   'due_history', 'flag_history', 'audit', 'agents',
 ] as const;
 
-/** Tables guarded against DELETE (B1). `items` allows UPDATE of mutable columns only. */
-export const NO_DELETE_TABLES = ['items', ...APPEND_ONLY_TABLES] as const;
+/** V1 tables guarded against DELETE. V1's SQL is frozen, so later tables are added below. */
+const NO_DELETE_TABLES_V1 = ['items', ...APPEND_ONLY_TABLES] as const;
+
+/** Tables guarded against DELETE (B1). `items` and `agent_tokens` allow UPDATE of mutable columns only. */
+export const NO_DELETE_TABLES = [...NO_DELETE_TABLES_V1, 'agent_tokens'] as const;
 
 export interface Migration { version: number; name: string; sql: string }
 
@@ -140,11 +143,43 @@ CREATE TRIGGER links_fts AFTER INSERT ON links BEGIN
   INSERT INTO search_fts(item_id, source, body) VALUES (NEW.item_id, 'link', NEW.url || ' ' || NEW.label);
 END;
 
-${NO_DELETE_TABLES.map(noDelete).join('\n')}
+${NO_DELETE_TABLES_V1.map(noDelete).join('\n')}
 ${APPEND_ONLY_TABLES.map(noUpdate).join('\n')}
 `;
 
-export const MIGRATIONS: readonly Migration[] = [{ version: 1, name: 'data-core', sql: V1 }];
+/**
+ * V2: agent bearer tokens. Only a SHA-256 of the 256-bit secret is stored. Rows are never
+ * deleted; only revoked_at/revoked_by (once, one-way) and last_used_at may change.
+ */
+const V2 = `
+CREATE TABLE agent_tokens (
+  id TEXT PRIMARY KEY CHECK (length(id) = 12 AND id NOT GLOB '*[^0-9a-f]*'),
+  agent TEXT NOT NULL REFERENCES agents(name),
+  scope TEXT NOT NULL CHECK (scope IN ('read', 'write', 'planner')),
+  hash TEXT NOT NULL CHECK (length(hash) = 64),
+  label TEXT NOT NULL DEFAULT '' CHECK (length(label) <= 200),
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  revoked_by TEXT,
+  last_used_at INTEGER
+) STRICT;
+CREATE INDEX agent_tokens_agent ON agent_tokens(agent);
+
+CREATE TRIGGER agent_tokens_immutable BEFORE UPDATE OF id, agent, scope, hash, label, created_by, created_at ON agent_tokens
+BEGIN SELECT RAISE(ABORT, 'inbox: token fields are immutable'); END;
+
+CREATE TRIGGER agent_tokens_revoke_once BEFORE UPDATE OF revoked_at, revoked_by ON agent_tokens
+WHEN OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL OR NEW.revoked_by IS NULL
+BEGIN SELECT RAISE(ABORT, 'inbox: a token is revoked once and stays revoked'); END;
+
+${noDelete('agent_tokens')}
+`;
+
+export const MIGRATIONS: readonly Migration[] = [
+  { version: 1, name: 'data-core', sql: V1 },
+  { version: 2, name: 'agent-tokens', sql: V2 },
+];
 
 export function schemaVersion(db: Db): number {
   return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -162,11 +197,13 @@ export function migrate(db: Db, opts: MigrateOptions = {}, migrations: readonly 
   if (schemaVersion(db) > newest) {
     throw new Error(`inbox database schema v${schemaVersion(db)} is newer than this build (v${newest}); deploy a newer build or restore a snapshot`);
   }
+  // A database created in this run has nothing worth a snapshot between its own migrations.
+  const existed = schemaVersion(db) > 0;
   for (const m of [...migrations].sort((a, b) => a.version - b.version)) {
     const current = schemaVersion(db);
     if (m.version <= current) continue;
     if (m.version !== current + 1) throw new Error(`inbox migration gap: at ${current}, next is ${m.version}`);
-    if (current > 0 && opts.snapshot) opts.snapshot(`pre-migration-v${m.version}`);
+    if (existed && opts.snapshot) opts.snapshot(`pre-migration-v${m.version}`);
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec(m.sql);

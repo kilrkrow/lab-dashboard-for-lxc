@@ -76,6 +76,12 @@ export function exportPlain(db: Db, outDir: string, now: number): { json: string
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const tables: Record<string, unknown[]> = {};
   for (const t of DATA_TABLES) tables[t] = db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all();
+  // Token hashes stay out of plain exports.
+  tables.agent_tokens = (tables.agent_tokens as Array<Record<string, unknown>>).map((row) => {
+    const rest = { ...row };
+    delete rest.hash;
+    return rest;
+  });
   const counts = rowCounts(db);
   const json = path.join(outDir, 'inbox-export.json');
   fs.writeFileSync(json, JSON.stringify({ exported_at: new Date(now).toISOString(), counts, tables }, null, 2), { mode: 0o600 });

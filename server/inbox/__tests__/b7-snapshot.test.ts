@@ -15,9 +15,10 @@ test('B7 a snapshot is taken before each later migration', () => {
   const labels: string[] = [];
   migrate(db, { snapshot: (l) => { labels.push(l); } });
   assert.equal(labels.length, 0);
-  const v2 = [...MIGRATIONS, { version: 2, name: 'probe', sql: 'CREATE TABLE probe (x INTEGER);' }];
+  const next = MIGRATIONS.length + 1;
+  const v2 = [...MIGRATIONS, { version: next, name: 'probe', sql: 'CREATE TABLE probe (x INTEGER);' }];
   migrate(db, { snapshot: (l) => { labels.push(l); snapshot(db, path.join(dir, 'snapshots'), l, Date.now()); } }, v2);
-  assert.deepEqual(labels, ['pre-migration-v2']);
+  assert.deepEqual(labels, [`pre-migration-v${next}`]);
   assert.equal(fs.readdirSync(path.join(dir, 'snapshots')).length, 1);
   assert.throws(() => migrate(db), /newer than this build/);
   db.close();

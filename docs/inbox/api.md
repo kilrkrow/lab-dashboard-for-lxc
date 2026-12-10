@@ -44,7 +44,34 @@ GET and POST only (others 405). All need a session; a session waiting for re-enr
 Every change except `notes`, `links`, `seen` and `snooze` takes the item's current `version`;
 a stale version is refused with 409.
 
+## Agents (S3): bearer tokens, capabilities, MCP
+
+Agents send `Authorization: Bearer ibx_<id>_<secret>` (issued with `inbox token-issue`, see
+[agents.md](agents.md)). A request carrying that header is an agent request: the owner cookie is
+ignored, no CSRF header is needed, and a browser `Origin`, if present, must be an allowed origin.
+A missing, malformed, unknown or revoked token is `401` with `WWW-Authenticate: Bearer`.
+The agent's scope (`read`, `write`, `planner`) decides what it may do (rule table in
+`server/inbox/policy.ts`); owner-only actions answer `403`.
+
+The owner routes above accept a bearer token too, plus:
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/inbox/items/<id>/claim` | `{ version }`. Agents only (the owner assigns instead) |
+| POST | `/api/inbox/items/<id>/release` | `{ version }` |
+| GET | `/api/inbox/whoami` | `{ agent, scope, tools }` |
+| GET | `/api/inbox/capabilities` | `{ capabilities: [{ name, title, description, inputSchema, readOnly }] }`, only those this caller may use |
+| POST | `/api/inbox/capabilities/<name>` | runs one; body = its arguments. Unknown or out-of-scope names are `404`; unknown arguments `400` |
+
+`POST /api/mcp` is a stateless MCP endpoint (Streamable HTTP, JSON responses; `GET`/`DELETE`
+are `405`). It needs a bearer token (the owner cookie is not accepted). `initialize`,
+`notifications/*` (`202`), `ping`, `tools/list`, `tools/call`; batches are accepted. Tools are
+generated from the same capabilities list. A failed tool call returns `isError: true` with
+`structuredContent.error = { code, message, details? }` using the inbox error codes; an unknown
+tool is JSON-RPC error `-32602`.
+
 ## Feature flag
 
 `server.mjs inbox enable` creates `$INBOX_DATA_DIR/inbox-enabled`; `inbox disable` removes it.
+While it is off, `/api/inbox/*` and `/api/mcp` are `404` for everyone, agents included.
 The broker checks the file on each request, so no restart is needed.

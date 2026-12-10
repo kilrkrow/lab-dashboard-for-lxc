@@ -1,5 +1,14 @@
 # Inbox
 
+## S3: agent access (v0.3.0)
+
+Agents get their own bearer tokens (`inbox token-issue | token-list | token-revoke`), limited by
+scope and the existing rule table. One capabilities list (`server/inbox/capabilities.ts`) drives
+both the REST routes (`/api/inbox/capabilities`) and an MCP endpoint (`POST /api/mcp`), so
+Claude Code, Claude Desktop and Cursor connect with a URL and a header. Schema v2 adds the
+`agent_tokens` table (hashes only; the migration snapshots an existing database first).
+Setup: [agents.md](agents.md). Design: [s3-agents.md](s3-agents.md). Routes: [api.md](api.md).
+
 ## S2: owner panel
 
 S2 adds owner login (passcode + authenticator app, recovery codes), the session API, the inbox

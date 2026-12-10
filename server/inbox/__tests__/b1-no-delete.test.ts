@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { addLink, addNote, assign, createMacro, createMicro, flagReady, getItem, setDue, setPriority } from '../actions.js';
 import { APPEND_ONLY_TABLES, NO_DELETE_TABLES } from '../schema.js';
 import { rowCounts } from '../snapshot.js';
+import { issueToken } from '../tokens.js';
 import { OWNER, WRITER, fresh } from './helpers.js';
 
 test('B1 DELETE refused on every guarded table; append-only rows refuse UPDATE', () => {
@@ -16,6 +17,7 @@ test('B1 DELETE refused on every guarded table; append-only rows refuse UPDATE',
   v = setDue(ctx, OWNER, m.id, '2026-12-20T00:00:00Z', v).version;
   v = assign(ctx, OWNER, m.id, WRITER.name, v).version;
   flagReady(ctx, WRITER, m.id, v);
+  issueToken(ctx.db, ctx.now(), OWNER, WRITER.name, 'write');
   const before = rowCounts(ctx.db);
   for (const t of NO_DELETE_TABLES) {
     assert.ok(before[t] > 0, `${t} has rows`);

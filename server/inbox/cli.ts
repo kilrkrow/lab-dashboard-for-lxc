@@ -9,6 +9,7 @@ import path from 'node:path';
 import { AuthStore } from './auth/store.js';
 import { backupRaw, exportPlain, prune, rowCounts, snapshot, verifySnapshot } from './snapshot.js';
 import { openStore, validateDataDir } from './store.js';
+import { issueToken, listTokens, revokeAgentTokens, revokeToken } from './tokens.js';
 
 declare const __SERVER_VERSION__: string | undefined;
 export const SERVER_VERSION = typeof __SERVER_VERSION__ === 'string' ? __SERVER_VERSION__ : 'dev';
@@ -26,6 +27,11 @@ const USAGE = `usage: inbox <command>
   backup-raw <file>          copy the DB as-is, no migration (deploy rollback); prints 'none' if no DB
   register-agent <name>      register an agent name (owner)
   assign <id> <agent|none>   assign or unassign an item (owner)
+  token-issue <agent> <read|write|planner> [label]
+                             issue an agent bearer token (registers the agent if new); shown once
+  token-list                 every token: id, agent, scope, label, created, last used, revoked
+  token-revoke <id>          revoke one token
+  token-revoke --agent <a>   revoke every live token of agent <a>
   enable | disable           turn the inbox panel and /api/inbox on or off (default off)
   set-passcode               read a new owner passcode from stdin; revokes all sessions
   reset-totp                 drop the authenticator and recovery codes; revokes all sessions
@@ -114,6 +120,35 @@ export async function runCli(argv: string[], out: (s: string) => void = (s) => c
         const item = getItem(store.db, args[0]);
         const updated = assign(ctx, OWNER, args[0], args[1] === 'none' ? null : args[1], item?.version);
         out(`${updated.id} -> ${updated.assignee ?? 'unassigned'}`);
+        return 0;
+      }
+      case 'token-issue': {
+        if (args.length < 2) { out(USAGE); return 2; }
+        const r = issueToken(store.db, Date.now(), OWNER, args[0], args[1], args.slice(2).join(' '));
+        if (r.registered) out(`registered agent ${r.row.agent}`);
+        out(`token ${r.row.id} for ${r.row.agent} (${r.row.scope}); shown once, store it now:`);
+        out(r.token);
+        return 0;
+      }
+      case 'token-list': {
+        const iso = (t: number | null) => (t === null ? '-' : new Date(t).toISOString());
+        const rows = listTokens(store.db);
+        if (rows.length === 0) { out('no tokens'); return 0; }
+        for (const t of rows) {
+          out(`${t.id}  ${t.agent}  ${t.scope}  created ${iso(t.created_at)}  last used ${iso(t.last_used_at)}  ${t.revoked_at === null ? 'live' : `revoked ${iso(t.revoked_at)}`}${t.label ? `  "${t.label}"` : ''}`);
+        }
+        return 0;
+      }
+      case 'token-revoke': {
+        if (args[0] === '--agent') {
+          if (!args[1]) { out(USAGE); return 2; }
+          const ids = revokeAgentTokens(store.db, Date.now(), OWNER, args[1]);
+          out(ids.length ? `revoked ${ids.join(', ')}` : `no live tokens for ${args[1]}`);
+          return 0;
+        }
+        if (!args[0]) { out(USAGE); return 2; }
+        const t = revokeToken(store.db, Date.now(), OWNER, args[0]);
+        out(`revoked ${t.id} (${t.agent})`);
         return 0;
       }
       case 'enable':

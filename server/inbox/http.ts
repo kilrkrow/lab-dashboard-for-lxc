@@ -1,17 +1,25 @@
 /**
- * Owner HTTP surface: /api/auth/* (always mounted) and /api/inbox/* (only when the inbox
- * flag is on). Session cookie + CSRF header + Origin check. No CORS headers. No DELETE or
- * PUT. Forwarded identity headers (Remote-User, X-Forwarded-User, ...) are never read.
+ * HTTP surface: /api/auth/* (always mounted), /api/inbox/* and /api/mcp (only when the inbox
+ * flag is on).
+ * - Owner: session cookie + CSRF header + Origin check.
+ * - Agents: `Authorization: Bearer ibx_...` (tokens.ts). A request with that header is an agent
+ *   request; the cookie is ignored. A browser Origin, if sent, must still be an allowed origin.
+ * No CORS headers. No DELETE or PUT. Forwarded identity headers (Remote-User, ...) are never read.
  */
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import * as A from './actions.js';
 import { AuthError, AuthStore, safeEqual } from './auth/store.js';
+import { describe, invoke } from './capabilities.js';
+import { SERVER_VERSION } from './cli.js';
 import { isInboxError } from './errors.js';
+import { handleMessage, type RpcReply } from './mcp.js';
 import type { Actor } from './policy.js';
-import { computeBadge, listItems, search, type ListFilter, type View } from './query.js';
+import { computeBadge, search, type View } from './query.js';
 import { openStore, type Store } from './store.js';
+import { authenticate, bearerFrom } from './tokens.js';
+import { itemDetail, listView, toFilter } from './views.js';
 
 export const COOKIE = 'inbox_sid';
 export const CSRF_HEADER = 'x-inbox-csrf';
@@ -91,7 +99,8 @@ export function clientKey(req: IncomingMessage): string {
   return fwd && fwd.length <= 64 ? fwd : peer;
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+/** Reads a JSON body (any JSON value). undefined = empty body. */
+async function readJsonValue(req: IncomingMessage): Promise<unknown> {
   const ct = (req.headers['content-type'] ?? '').toLowerCase();
   if (!ct.startsWith('application/json')) throw new A_Input('content-type must be application/json');
   const chunks: Buffer[] = [];
@@ -101,13 +110,24 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
     if (n > MAX_BODY) throw new A_Input('body too large');
     chunks.push(c as Buffer);
   }
-  if (n === 0) return {};
-  let v: unknown;
-  try { v = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new A_Input('invalid JSON'); }
+  if (n === 0) return undefined;
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new A_Parse('invalid JSON'); }
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const v = await readJsonValue(req);
+  if (v === undefined) return {};
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new A_Input('body must be a JSON object');
   return v as Record<string, unknown>;
 }
 class A_Input extends Error {}
+class A_Parse extends A_Input {}
+
+/** A browser Origin header, when present, must be same-origin or allowed (DNS-rebinding guard). */
+const originAbsentOrOk = (req: IncomingMessage, allowed: string[] = []) => req.headers.origin === undefined || originOk(req, allowed);
+
+const unauthorized = (res: Res, message: string) =>
+  err(res, 401, 'unauthenticated', message, undefined, { 'www-authenticate': 'Bearer realm="inbox"' });
 
 const STATUS: Record<string, number> = {
   forbidden: 403, not_found: 404, bad_id: 400, stale_version: 409, invalid_state: 409,
@@ -157,7 +177,48 @@ export class InboxHttp {
       await this.handleInbox(req, res, pathname, query);
       return true;
     }
+    if (pathname === '/api/mcp') {
+      if (!this.enabled()) { err(res, 404, 'not_found', 'not found'); return true; }
+      await this.handleMcp(req, res);
+      return true;
+    }
     return false;
+  }
+
+  /** Agent from the bearer header. undefined = no bearer header; null = bad token (reply sent). */
+  private agentFrom(req: IncomingMessage, res: Res): Actor | null | undefined {
+    const presented = bearerFrom(req.headers.authorization);
+    if (presented === undefined) return undefined;
+    const a = authenticate(this.db(), this.now(), presented);
+    if (!a) { unauthorized(res, 'invalid or revoked token'); return null; }
+    return { kind: 'agent', name: a.name, scope: a.scope };
+  }
+
+  private async handleMcp(req: IncomingMessage, res: Res): Promise<void> {
+    const method = req.method ?? 'GET';
+    // Stateless server: no SSE stream (GET) and no sessions to end (DELETE).
+    if (method !== 'POST') return err(res, 405, 'method_not_allowed', 'POST only', undefined, { allow: 'POST' });
+    if (!originAbsentOrOk(req, this.opts.allowedOrigins)) return err(res, 403, 'bad_origin', 'cross-origin request refused');
+    const actor = this.agentFrom(req, res);
+    if (actor === null) return;
+    if (actor === undefined) return unauthorized(res, 'agent bearer token required');
+    let body: unknown;
+    try { body = await readJsonValue(req); } catch (e) {
+      const rpc: RpcReply = e instanceof A_Parse
+        ? { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }
+        : { jsonrpc: '2.0', id: null, error: { code: -32600, message: (e as Error).message } };
+      return send(res, 400, rpc);
+    }
+    const ctx: A.Ctx = { db: this.db(), now: this.now };
+    if (Array.isArray(body)) {
+      if (body.length === 0) return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'empty batch' } });
+      const replies = body.map((m) => handleMessage(ctx, actor, m, SERVER_VERSION)).filter((r): r is RpcReply => r !== null);
+      if (replies.length === 0) { res.writeHead(202, { 'cache-control': 'no-store' }); res.end(); return; }
+      return send(res, 200, replies);
+    }
+    const reply = handleMessage(ctx, actor, body, SERVER_VERSION);
+    if (reply === null) { res.writeHead(202, { 'cache-control': 'no-store' }); res.end(); return; }
+    return send(res, 200, reply);
   }
 
   private async handleAuth(req: IncomingMessage, res: Res, pathname: string): Promise<void> {
@@ -215,28 +276,45 @@ export class InboxHttp {
     if (method !== 'GET' && method !== 'POST') {
       return err(res, 405, 'method_not_allowed', 'inbox routes accept GET and POST only', undefined, { allow: 'GET, POST' });
     }
-    const s = this.session(req);
-    if (!s) return err(res, 401, 'unauthenticated', 'log in first');
-    if (s.reenrol) return err(res, 403, 'reenrol_required', 'set up the authenticator again first');
-    if (method === 'POST') {
-      if (!originOk(req, this.opts.allowedOrigins)) return err(res, 403, 'bad_origin', 'cross-origin request refused');
-      if (!csrfOk(req, s.csrf)) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
+    const agent = this.agentFrom(req, res);
+    if (agent === null) return;
+    let o: Actor;
+    if (agent) {
+      if (!originAbsentOrOk(req, this.opts.allowedOrigins)) return err(res, 403, 'bad_origin', 'cross-origin request refused');
+      o = agent;
+    } else {
+      const s = this.session(req);
+      if (!s) return err(res, 401, 'unauthenticated', 'log in first');
+      if (s.reenrol) return err(res, 403, 'reenrol_required', 'set up the authenticator again first');
+      if (method === 'POST') {
+        if (!originOk(req, this.opts.allowedOrigins)) return err(res, 403, 'bad_origin', 'cross-origin request refused');
+        if (!csrfOk(req, s.csrf)) return err(res, 403, 'csrf', 'missing or wrong CSRF header');
+      }
+      o = this.owner;
     }
     const ctx: A.Ctx = { db: this.db(), now: this.now };
-    const o = this.owner;
     try {
-      const parts = pathname.replace(/^\/api\/inbox\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+      let parts: string[];
+      try { parts = pathname.replace(/^\/api\/inbox\/?/, '').split('/').filter(Boolean).map(decodeURIComponent); } catch { return err(res, 400, 'bad_id', 'malformed path'); }
       if (method === 'GET') {
-        if (parts[0] === 'items' && parts.length === 1) return send(res, 200, this.list(ctx, q));
-        if (parts[0] === 'items' && parts.length === 2) return send(res, 200, this.detail(ctx, parts[1]));
+        if (parts[0] === 'items' && parts.length === 1) {
+          return send(res, 200, listView(ctx.db, this.now(), toFilter({
+            view: q.get('view'), assignee: q.get('assignee'), priority: q.get('priority'), project: q.get('project'),
+            ready: q.get('ready'), needs_planning: q.get('needs_planning'),
+          })));
+        }
+        if (parts[0] === 'items' && parts.length === 2) return send(res, 200, itemDetail(ctx.db, this.now(), parts[1]));
         if (parts[0] === 'search' && parts.length === 1) {
           const view = (q.get('view') ?? 'all') as View;
           return send(res, 200, search(ctx.db, (q.get('q') ?? '').slice(0, 200), ['wip', 'complete', 'all'].includes(view) ? view : 'all'));
         }
         if (parts[0] === 'badge' && parts.length === 1) return send(res, 200, computeBadge(ctx.db, this.now()));
+        if (parts[0] === 'whoami' && parts.length === 1) return send(res, 200, invoke(ctx, o, 'inbox_whoami', {}));
+        if (parts[0] === 'capabilities' && parts.length === 1) return send(res, 200, { capabilities: describe(o) });
         return err(res, 404, 'not_found', 'not found');
       }
       const b = await readJson(req);
+      if (parts[0] === 'capabilities' && parts.length === 2) return send(res, 200, invoke(ctx, o, parts[1], b));
       if (parts[0] === 'items' && parts.length === 1) return send(res, 201, { item: A.createMacro(ctx, o, { ...b, title: b.title }) });
       if (parts[0] !== 'items' || parts.length !== 3) return err(res, 404, 'not_found', 'not found');
       const [, id, action] = parts;
@@ -246,6 +324,8 @@ export class InboxHttp {
         case 'micros': return send(res, 201, { item: A.createMicro(ctx, o, { ...b, title: b.title, parent: id }) });
         case 'complete': return out(A.complete(ctx, o, id, v, b.cascade === undefined ? {} : { cascade: b.cascade as { openMicros: number } }));
         case 'reopen': return out(A.reopen(ctx, o, id, v));
+        case 'claim': return out(A.claim(ctx, o, id, v));
+        case 'release': return out(A.release(ctx, o, id, v));
         case 'assign': return out(A.assign(ctx, o, id, b.assignee ?? null, v));
         case 'priority': return out(A.setPriority(ctx, o, id, b.priority, v, b.reason ?? ''));
         case 'due': return out(A.setDue(ctx, o, id, b.due_at ?? null, v));
@@ -267,54 +347,5 @@ export class InboxHttp {
       if (isInboxError(e)) return err(res, STATUS[e.code] ?? 400, e.code, e.message, e.details);
       throw e;
     }
-  }
-
-  private list(ctx: A.Ctx, q: URLSearchParams) {
-    const now = this.now();
-    const view = (['wip', 'complete', 'all'].includes(q.get('view') ?? '') ? q.get('view') : 'wip') as View;
-    const f: ListFilter = { view };
-    const assignee = q.get('assignee');
-    if (assignee) f.assignee = assignee;
-    const pr = q.get('priority');
-    if (pr) f.priority = pr.split(',').map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 3);
-    const project = q.get('project');
-    if (project === 'none') f.project = null; else if (project) f.project = project;
-    if (q.get('ready') === '1') f.ready = true;
-    if (q.get('needs_planning') === '1') f.needsPlanning = true;
-    let macros = listItems(ctx.db, now, f);
-    // "Ready for review" also matches a macro with a flagged micro.
-    const microsOf = (id: string) => listItems(ctx.db, now, { parentId: id, view: 'all' });
-    if (f.ready) {
-      const withFlagged = listItems(ctx.db, now, { ...f, ready: undefined }).filter((m) => microsOf(m.id).some((c) => c.ready && c.state === 'wip'));
-      const ids = new Set(macros.map((m) => m.id));
-      macros = [...macros, ...withFlagged.filter((m) => !ids.has(m.id))];
-    }
-    const agents = (ctx.db.prepare('SELECT name FROM agents ORDER BY name').all() as Array<{ name: string }>).map((a) => a.name);
-    const projects = (ctx.db.prepare("SELECT DISTINCT project FROM items WHERE project IS NOT NULL AND kind = 'macro' ORDER BY project").all() as Array<{ project: string }>).map((p) => p.project);
-    const links = ctx.db.prepare('SELECT item_id, url, label FROM links ORDER BY id');
-    const linkMap = new Map<string, Array<{ url: string; label: string }>>();
-    for (const l of links.all() as Array<{ item_id: string; url: string; label: string }>) {
-      if (!linkMap.has(l.item_id)) linkMap.set(l.item_id, []);
-      linkMap.get(l.item_id)!.push({ url: l.url, label: l.label });
-    }
-    return {
-      now, view,
-      items: macros.map((m) => ({ ...m, links: linkMap.get(m.id) ?? [], micros: microsOf(m.id).map((c) => ({ ...c, links: linkMap.get(c.id) ?? [] })) })),
-      badge: computeBadge(ctx.db, now),
-      agents, projects,
-    };
-  }
-
-  private detail(ctx: A.Ctx, rawId: string) {
-    const item = A.requireExact(ctx.db, rawId);
-    const now = this.now();
-    const micros = item.kind === 'macro' ? listItems(ctx.db, now, { parentId: item.id, view: 'all' }) : [];
-    return {
-      item,
-      micros,
-      notes: ctx.db.prepare('SELECT id, body, actor, at FROM notes WHERE item_id = ? ORDER BY id').all(item.id),
-      links: ctx.db.prepare('SELECT id, url, label, actor, at FROM links WHERE item_id = ? ORDER BY id').all(item.id),
-      history: ctx.db.prepare('SELECT action, from_value, to_value, actor, at FROM audit WHERE item_id = ? ORDER BY id DESC LIMIT 100').all(item.id),
-    };
   }
 }
