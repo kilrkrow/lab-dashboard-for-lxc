@@ -1,0 +1,4 @@
+# Shell scripts run on Linux (the container, or the test fake target). Keep LF even on
+# Windows checkouts with core.autocrlf=true, or sh fails on the trailing \r.
+*.sh                              text eol=lf
+scripts/lxc/test/fake-target/*    text eol=lf
