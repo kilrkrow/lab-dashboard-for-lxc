@@ -21,7 +21,8 @@ if (process.argv.includes('--check')) {
   const nato = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu'.split(' ');
   const macro = list('macro.txt'), micro = list('micro.txt');
   const errs = [];
-  if (fs.readFileSync(target, 'utf8') !== out) errs.push('words.generated.ts is stale; run node scripts/gen-inbox-words.mjs');
+  // Compare ignoring CRLF: Windows checkouts (core.autocrlf) rewrite the file's line endings.
+  if (fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n') !== out) errs.push('words.generated.ts is stale; run node scripts/gen-inbox-words.mjs');
   if (macro.length < 500) errs.push('macro list under 500 words');
   if (micro.length !== 100) errs.push('micro list must be exactly 100 words');
   if (micro.slice(0, 26).join() !== nato.join()) errs.push('micro list must start with the 26 NATO words in order');

@@ -70,7 +70,8 @@ test('B7 backup-raw copies the DB without migrating it; verify leaves the snapsh
   s.db.close();
   const out = path.join(dir, 'bk', 'inbox-x.db');
   assert.equal(backupRaw(path.join(dir, 'inbox.db'), out), out);
-  assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+  // POSIX modes only: Windows reports 0o666 for every file.
+  if (process.platform !== 'win32') assert.equal(fs.statSync(out).mode & 0o777, 0o600);
   assert.throws(() => backupRaw(path.join(dir, 'inbox.db'), out), /backup exists/);
   const bytes = fs.readFileSync(out);
   const v = verifySnapshot(out);

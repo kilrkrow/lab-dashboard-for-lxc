@@ -54,8 +54,8 @@ test('C1b enrolment order: passcode alone gives a ticket and no cookie; file is 
     const ok = await c.post('/api/auth/enrol/confirm', { id: r.body.enrol.id, code: h.code(r.body.enrol.secret) });
     assert.equal(ok.status, 200); assert.equal(ok.body.recoveryCodes.length, 8);
     assert.ok(c.cookie);
-    const mode = fs.statSync(path.join(h.dir, 'auth.json')).mode & 0o777;
-    assert.equal(mode, 0o600);
+    // POSIX modes only: Windows reports 0o666 for every file.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(h.dir, 'auth.json')).mode & 0o777, 0o600);
     // recovery codes are stored hashed only
     const raw = fs.readFileSync(path.join(h.dir, 'auth.json'), 'utf8');
     for (const rc of ok.body.recoveryCodes) assert.ok(!raw.includes(rc));
