@@ -6,7 +6,7 @@ import * as A from '../actions.js';
 import { CAPABILITIES, describe, invoke, visibleTo } from '../capabilities.js';
 import { TRANSITIONS } from '../policy.js';
 import { MIGRATIONS, migrate, schemaVersion } from '../schema.js';
-import { exportPlain } from '../snapshot.js';
+import { backupRaw, contentHash, exportPlain, verifySnapshot } from '../snapshot.js';
 import { openDb } from '../sqlite.js';
 import { openStore } from '../store.js';
 import { authenticate, bearerFrom, issueToken, listTokens, revokeAgentTokens, revokeToken, TOUCH_MS } from '../tokens.js';
@@ -110,6 +110,28 @@ test('S3 migration: an existing v1 database gets a snapshot before v2; a new one
   const none: string[] = [];
   migrate(fresh2, { snapshot: (l) => none.push(l) });
   assert.deepEqual(none, []);
+});
+
+test('S3 migration: this build backs up and verifies a v1 database before migrating it (deploy step 2)', () => {
+  const dir = tmpDir();
+  const file = path.join(dir, 'inbox.db');
+  const db = openDb(file);
+  migrate(db, {}, MIGRATIONS.slice(0, 1));
+  A.createMacro({ db, now: () => 1 }, OWNER, { title: 'old data' }, 'dove-tango-1');
+  const v1Hash = contentHash(db);
+  db.close();
+  const out = path.join(dir, 'bk', 'inbox-x.db');
+  assert.equal(backupRaw(file, out), out);
+  const v = verifySnapshot(out);
+  assert.ok(v.ok);
+  assert.equal(v.counts.items, 1);
+  assert.ok(!('agent_tokens' in v.counts), 'a v1 backup has no token table to count');
+  assert.equal(v.hash, v1Hash);
+  const ro = openDb(file);
+  assert.equal(schemaVersion(ro), 1, 'the backup did not migrate the live file');
+  const r = exportPlain(ro, path.join(dir, 'exp'), 1);
+  assert.equal(r.counts.items, 1);
+  ro.close();
 });
 
 // ─── capabilities ─────────────────────────────────────────────────────────────

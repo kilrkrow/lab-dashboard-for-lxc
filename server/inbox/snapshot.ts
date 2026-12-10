@@ -44,16 +44,26 @@ export function prune(dir: string, keep = 14): string[] {
   return drop;
 }
 
+/**
+ * The data tables this database actually has. A backup taken by a newer build before it
+ * migrates (deploy step 2) is still on the older schema; counting or hashing a table it does
+ * not have yet would fail. An older database's counts and hash stay the same as the older build's.
+ */
+export function presentTables(db: Db): string[] {
+  const have = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name));
+  return DATA_TABLES.filter((t) => have.has(t));
+}
+
 export function rowCounts(db: Db): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const t of DATA_TABLES) out[t] = (db.prepare(`SELECT count(*) AS c FROM ${t}`).get() as { c: number }).c;
+  for (const t of presentTables(db)) out[t] = (db.prepare(`SELECT count(*) AS c FROM ${t}`).get() as { c: number }).c;
   return out;
 }
 
 /** SHA-256 over every row of every data table in a fixed order. */
 export function contentHash(db: Db): string {
   const h = createHash('sha256');
-  for (const t of DATA_TABLES) {
+  for (const t of presentTables(db)) {
     h.update(`#${t}\n`);
     for (const row of db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()) h.update(JSON.stringify(row) + '\n');
   }
@@ -75,9 +85,9 @@ export function verifySnapshot(file: string): Verified {
 export function exportPlain(db: Db, outDir: string, now: number): { json: string; markdown: string; manifest: string; counts: Record<string, number> } {
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const tables: Record<string, unknown[]> = {};
-  for (const t of DATA_TABLES) tables[t] = db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all();
+  for (const t of presentTables(db)) tables[t] = db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all();
   // Token hashes stay out of plain exports.
-  tables.agent_tokens = (tables.agent_tokens as Array<Record<string, unknown>>).map((row) => {
+  if (tables.agent_tokens) tables.agent_tokens = (tables.agent_tokens as Array<Record<string, unknown>>).map((row) => {
     const rest = { ...row };
     delete rest.hash;
     return rest;
